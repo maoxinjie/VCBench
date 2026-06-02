@@ -1,6 +1,7 @@
 _target_: VCBench.modelcore.models.prnet.PRNet
 use_cell_emb: False
 use_mask: true  # Unified mask switch for training loss and evaluation
+use_control_mask: false
 lr: 1e-3
 wd: 1e-5
 lr_scheduler_factor: 0.2

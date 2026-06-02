@@ -103,6 +103,9 @@ class OneHotTransform(TransformBase):
             **cov_embs
         }
 
+        if 'control_mask' in example:
+            out['control_mask'] = example['control_mask']
+
         # Pass through expression masks for masked loss calculation
         if 'pert_expression_mask' in example:
             out['pert_expression_mask'] = example['pert_expression_mask']

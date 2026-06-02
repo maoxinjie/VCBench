@@ -16,6 +16,7 @@ class LatentAdditive(PerturbationModel):
         self,
         use_cell_emb: bool = False,
         use_mask: bool = False,  # Unified mask switch for training loss and evaluation
+        use_control_mask: bool = False,
         n_layers: int = 2,
         encoder_width: int = 128,
         latent_dim: int = 32,
@@ -80,6 +81,7 @@ class LatentAdditive(PerturbationModel):
             lr_scheduler_max_lr=lr_scheduler_max_lr,
             lr_scheduler_total_steps=lr_scheduler_total_steps,
             use_mask=use_mask,  # Pass use_mask to base class
+            use_control_mask=use_control_mask,
         )
 
         # Auto-configure covariate usage based on data transform's use_covs setting or parameter
@@ -93,7 +95,7 @@ class LatentAdditive(PerturbationModel):
         n_total_covariates = sum([dim for dim in datamodule.train_dataset.transform.cov_dims.values()]) if hasattr(datamodule.train_dataset.transform, 'cov_dims') else 0
         self.use_cell_emb = use_cell_emb
 
-        self.n_input_features=self.embedding_dim if use_cell_emb else self.n_genes
+        self.n_input_features=self._control_input_dim(use_cell_emb)
         encoder_input_dim = (
             self.n_input_features + n_total_covariates
             if use_covs
@@ -129,7 +131,7 @@ class LatentAdditive(PerturbationModel):
         self,
         batch
     ):
-        control_input=batch.control_cell_emb if self.use_cell_emb else batch.control_cell_counts
+        control_input = self._get_control_input(batch, use_cell_emb=self.use_cell_emb)
         covariates = {cov_key: batch[cov_key] for cov_key in self.cov_keys}
         if self.use_covs:
             merged_covariates = torch.cat(

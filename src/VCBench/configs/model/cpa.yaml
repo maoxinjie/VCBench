@@ -2,6 +2,7 @@ _target_: VCBench.modelcore.models.CPA
 
 use_cell_emb: False
 use_mask: true  # Unified mask switch for training loss and evaluation
+use_control_mask: false
 
 n_latent: 128
 hidden_dim: 256

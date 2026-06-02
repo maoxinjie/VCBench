@@ -86,6 +86,14 @@ class scInferenceDataset(Dataset):
         X_ctrl = control_adata.X
         self.pert_X = X_pert.toarray() if issparse(X_pert) else np.asarray(X_pert)
         self.ctrl_X = X_ctrl.toarray() if issparse(X_ctrl) else np.asarray(X_ctrl)
+
+        # Keep the original finite-value pattern so use_mask can ignore missing targets.
+        self.pert_valid_mask = np.isfinite(self.pert_X)
+        self.ctrl_valid_mask = np.isfinite(self.ctrl_X)
+
+        # Replace NaN/Inf before tensors reach the model; masked losses will ignore missing perturbed targets.
+        self.pert_X = np.nan_to_num(self.pert_X, nan=0.0, posinf=0.0, neginf=0.0)
+        self.ctrl_X = np.nan_to_num(self.ctrl_X, nan=0.0, posinf=0.0, neginf=0.0)
         
         # Convert to float32 contiguous array (speed up tensor conversion)
         if self.pert_X.dtype != np.float32:
@@ -95,9 +103,13 @@ class scInferenceDataset(Dataset):
         self.pert_X = np.ascontiguousarray(self.pert_X)
         self.ctrl_X = np.ascontiguousarray(self.ctrl_X)
 
+        self.ctrl_expression_mask = np.ascontiguousarray(self.ctrl_valid_mask.astype(np.float32))
+
         # Mask processing
         if self.mask_type == 'cell':
-            self.pert_expression_mask = np.ascontiguousarray((self.pert_X > 0).astype(np.float32))
+            # cell mask now reacts to missing values: NaN/Inf positions are excluded from loss.
+            valid_and_expressed = self.pert_valid_mask & (self.pert_X > 0)
+            self.pert_expression_mask = np.ascontiguousarray(valid_and_expressed.astype(np.float32))
         elif self.mask_type is not None and cellclass_mask_dict is not None:
             mask = [cellclass_mask_dict[cellclass] for cellclass in self.pert_adata.obs['cellclass']]
             self.pert_expression_mask = np.ascontiguousarray(np.stack(mask, axis=0), dtype=np.float32)
@@ -138,6 +150,7 @@ class scInferenceDataset(Dataset):
         out = {
             "pert_cell_counts": torch.from_numpy(self.pert_X[pert_i]),
             "control_cell_counts": torch.from_numpy(self.ctrl_X[ctrl_i]),
+            "control_mask": torch.from_numpy(self.ctrl_expression_mask[ctrl_i]),
         }
 
         # expression mask for loss calculation

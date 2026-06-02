@@ -55,6 +55,7 @@ class PertDataModule(L.LightningDataModule):
                  predict_controls: bool=False,
                  task: str | None = None,  # Task name: unseen_cell, single_dataset_test, single_dataset_two_cellline, two_datasets_two_celllines
                  split_dir: str | None = None,  # Base directory for split CSV files
+                 split_key: str | None = None,  # obs column to copy into obs['split'] before train/val/test partitioning
                  cache_data: bool = True,  # Whether to enable data caching (pin to memory)
                  **kwargs
                  ):
@@ -82,6 +83,16 @@ class PertDataModule(L.LightningDataModule):
             if cache_data:
                 _adata_cache[data_path_str] = self.adata.copy()
                 print(f"Cached adata for {data_path_str} (shape: {self.adata.shape})")
+
+        if split_key is not None:
+            if split_key not in self.adata.obs.columns:
+                raise KeyError(
+                    f"Requested split_key '{split_key}' not found in adata.obs. "
+                    f"Available columns: {list(self.adata.obs.columns)}"
+                )
+            split_series = self.adata.obs[split_key].astype(str).replace(['nan', 'NaN'], '')
+            self.adata.obs['split'] = split_series.astype('object')
+            print(f"Using split_key={split_key} to populate adata.obs['split']")
         
         # Read data split table
         # If task is specified, read split information from external CSV file and filter cells

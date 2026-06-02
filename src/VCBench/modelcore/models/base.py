@@ -72,6 +72,7 @@ class PerturbationModel(L.LightningModule, ABC):
 
         self.use_infer_top_hvgs=use_infer_top_hvgs
         self.use_mask = use_mask  # Unified mask switch for training loss and evaluation
+        self.use_control_mask = kwargs.get("use_control_mask", False)
 
         if datamodule is not None:
 
@@ -130,6 +131,41 @@ class PerturbationModel(L.LightningModule, ABC):
         if not self.use_mask:
             return None
         return batch.mask
+
+    def _control_uses_mask(self, use_cell_emb: bool = False) -> bool:
+        return bool(self.use_control_mask and not use_cell_emb)
+
+    def _control_input_dim(self, use_cell_emb: bool = False) -> int:
+        base_dim = self.embedding_dim if use_cell_emb else self.n_genes
+        return base_dim * 2 if self._control_uses_mask(use_cell_emb) else base_dim
+
+    def _get_control_values(self, batch, use_cell_emb: bool = False) -> torch.Tensor:
+        if use_cell_emb:
+            if hasattr(batch, "control_cell_emb"):
+                return batch.control_cell_emb
+            if hasattr(batch, "controls"):
+                return batch.controls
+            raise AttributeError("Batch does not contain control embeddings")
+
+        ctrl = getattr(batch, "control_cell_counts", None)
+        if ctrl is None and hasattr(batch, "controls"):
+            ctrl = batch.controls
+        if ctrl is None:
+            raise AttributeError("Batch does not contain control expression values")
+        return ctrl
+
+    def _get_control_input(self, batch, use_cell_emb: bool = False) -> torch.Tensor:
+        ctrl = self._get_control_values(batch, use_cell_emb=use_cell_emb)
+        if not self._control_uses_mask(use_cell_emb):
+            return ctrl
+
+        control_mask = getattr(batch, "control_mask", None)
+        if control_mask is None:
+            control_mask = torch.ones_like(ctrl)
+        else:
+            control_mask = control_mask.to(device=ctrl.device, dtype=ctrl.dtype)
+
+        return torch.cat([ctrl, control_mask], dim=-1)
     
     def  auto_mse(self, pred, target,mask=None):
         import torch.nn.functional as F

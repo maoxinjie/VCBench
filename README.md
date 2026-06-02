@@ -118,6 +118,31 @@ gene2go_path: ${paths.data_dir}/model_related/gene2go.pkl
 gene_set_path: ${paths.data_dir}/model_related/essential_all_data_pert_genes.pkl
 ```
 
+### 3.5 Missing Values, `use_mask`, and `control_mask`
+
+VCBench now distinguishes between missing targets and missing control inputs.
+
+Dataset-level behavior is shared across models:
+
+- `pert_cell_counts` and `control_cell_counts` are sanitized with `NaN/Inf -> 0` before tensors are sent to the model.
+- The original finite-value pattern is preserved internally.
+- When `model.use_mask=true`, missing positions in `pert_cell_counts` are excluded from the training loss.
+
+For models that explicitly encode the control state, VCBench also exposes `control_mask` and an optional model flag:
+
+```yaml
+model.use_control_mask: true
+```
+
+This tells the model which entries in `control_cell_counts` were originally missing instead of only seeing the zero-filled tensor.
+
+Current status:
+
+- Models with explicit `control_mask` support: `cpa`, `latent_additive`, `biolord`, `prnet`, `state_transition`
+- Models that currently only use dataset-level missing-value handling (`NaN -> 0` on control input, plus `use_mask` on targets when available): `linear_additive`, `decoder_only`, `gears`, `scLAMBDA`
+
+Recommendation for proteomics-style data with many missing control values: enable `model.use_control_mask=true` whenever the selected model supports it.
+
 ---
 
 ## 4. Run Experiments
@@ -130,6 +155,7 @@ python src/VCBench/modelcore/train.py \
   model=latent_additive \
   data.data_path=./tasks_data/unseen_perts/norman2019_comb_stack.h5ad \
   data.transform.gene_map_path=./tasks_data/model_related/ESM2_pert_features.pt \
+  model.use_control_mask=true \
   train=true \
   test=true
 ```

@@ -86,6 +86,7 @@ class BiolordStar(PerturbationModel):
         self.use_cell_emb=use_cell_emb
         self.save_hyperparameters(ignore=["datamodule"])
 
+        control_input_dim = self._control_input_dim(use_cell_emb)
         n_total_covariates = datamodule.train_dataset.transform.n_total_covs
         self.n_perts = datamodule.train_dataset.transform.n_perts
 
@@ -94,7 +95,7 @@ class BiolordStar(PerturbationModel):
             torch.randn(latent_dim, n_total_covariates)
         )
         self.gene_encoder = MLP(
-            self.n_genes if not use_cell_emb else self.embedding_dim,
+            control_input_dim,
             encoder_width,
              latent_dim,
               n_layers, 
@@ -195,9 +196,7 @@ class BiolordStar(PerturbationModel):
         
         # Get control expression for training (consistent with prediction)
         # Must have control expression to avoid training contamination
-        if not self.use_cell_emb:
-            control_expression = batch.control_cell_counts
-        else : control_expression = batch.control_cell_emb
+        control_expression = self._get_control_input(batch, use_cell_emb=self.use_cell_emb)
 
         # Training: add noise for regularization
         predicted_perturbed_expression, penalty = self.forward(
@@ -224,9 +223,7 @@ class BiolordStar(PerturbationModel):
         
         # Get control expression for validation (consistent with prediction)
         # Must have control expression to avoid validation contamination
-        if not self.use_cell_emb:
-            control_expression = batch.control_cell_counts
-        else : control_expression = batch.control_cell_emb
+        control_expression = self._get_control_input(batch, use_cell_emb=self.use_cell_emb)
 
         # Validation: no noise (deterministic evaluation)
         predicted_perturbed_expression, penalty = self.forward(
@@ -249,10 +246,7 @@ class BiolordStar(PerturbationModel):
 
     def predict(self, batch):
         # Get control expression - handle different batch formats
-        if not self.use_cell_emb:
-            control_expression = batch.control_cell_counts
-        else : control_expression = batch.control_cell_emb
-        
+        control_expression = self._get_control_input(batch, use_cell_emb=self.use_cell_emb)
         control_expression = control_expression.to(self.device)
 
         # Prediction: no noise (deterministic)

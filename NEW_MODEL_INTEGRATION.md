@@ -42,6 +42,7 @@ Most models in the repository inherit from `PerturbationModel` and follow a unif
    - `class YourModel(PerturbationModel):`
 2. `__init__`:
    - Accepts `datamodule`, `lr`, `wd`, `use_mask`, scheduler parameters, etc.
+   - If your model encodes control expression through an encoder or backbone, also consider exposing `use_control_mask`
    - Calls `super(..., datamodule=datamodule, ...)`
 3. Implement core methods:
    - `forward(...)`
@@ -51,6 +52,9 @@ Most models in the repository inherit from `PerturbationModel` and follow a unif
 4. Loss:
    - Prefer to reuse the base class's `auto_mse(...)`
    - Prefer to reuse `_get_mask(batch)` for mask logic
+5. Control-input handling:
+   - If your model consumes `control_cell_counts` as an encoded input, prefer to reuse `_get_control_input(batch, use_cell_emb=...)` and `_control_input_dim(...)`
+   - Do not blindly enable `use_control_mask` for models where control expression is directly added back to the output or used as a fixed baseline; in those cases, zero-filled control values may still be the current behavior unless you redesign the model semantics
 
 Recommended references:
 
@@ -68,6 +72,7 @@ _target_: VCBench.modelcore.models.YourModel
 
 use_cell_emb: false
 use_mask: true
+use_control_mask: false
 
 lr: 1e-4
 wd: 1e-6
@@ -162,6 +167,22 @@ Typical path for `LatentAdditive`:
 5. Decode to gene expression space and output prediction;
 6. Use `auto_mse` to calculate loss and log during training/validation.
 
+### 8.3.1 Missing-Value Contract
+
+Current VCBench behavior separates missing targets from missing controls:
+
+- `use_mask` applies to missing positions in `pert_cell_counts` during loss computation
+- `control_mask` is available in the batch, but only some models consume it explicitly
+
+If your new model encodes control expression through an encoder or transformer input, you should usually:
+
+- add `use_control_mask: false` to the model config
+- pass `use_control_mask` through the parent constructor
+- use `_control_input_dim(...)` when constructing the control-side encoder
+- use `_get_control_input(...)` instead of reading `batch.control_cell_counts` directly
+
+If your model uses control expression only as a direct additive baseline, do not assume concatenating `control_mask` is automatically correct. In that case, document the current missing-control behavior explicitly.
+
 ### 8.4 Linkage with Data Configuration
 
 The model supports automatic linkage with `use_covs`:
@@ -204,8 +225,8 @@ If you want to add a new `my_model`, the most convenient way is:
   - Check if `models/__init__.py` is registered
 
 - **Batch field does not exist during training**
-  - Align with existing batch protocol (`pert_cell_counts`, `control_cell_counts`, covariate keys)
-  - Prefer to reference field access methods in `linear_additive.py`
+  - Align with existing batch protocol (`pert_cell_counts`, `control_cell_counts`, `control_mask`, covariate keys)
+  - Prefer to reference field access methods in the base class when possible
 
 - **Sweep parameters not taking effect**
   - Check if `train.py`'s `argparse` + `mapping` includes the new parameters

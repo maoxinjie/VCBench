@@ -305,6 +305,9 @@ class MixPertTransform(TransformBase):
         
         out['pert_cell_counts'] = pert_counts.float() if isinstance(pert_counts, torch.Tensor) else torch.as_tensor(pert_counts, dtype=torch.float32)
         out['control_cell_counts'] = control_counts.float() if isinstance(control_counts, torch.Tensor) else torch.as_tensor(control_counts, dtype=torch.float32)
+        if 'control_mask' in example:
+            control_mask = example['control_mask']
+            out['control_mask'] = control_mask.float() if isinstance(control_mask, torch.Tensor) else torch.as_tensor(control_mask, dtype=torch.float32)
 
         # cell embedding
         pert_cell_emb = example.get('pert_cell_emb', None)

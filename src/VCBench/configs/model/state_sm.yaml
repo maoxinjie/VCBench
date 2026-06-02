@@ -2,6 +2,7 @@ _target_: VCBench.modelcore.models.StateTransitionPerturbationModel
 
 use_cell_emb: false
 use_mask: true  # Unified mask switch for training loss and evaluation
+use_control_mask: false
 # use_covs is now auto-configured based on data.transform.use_covs
 # use_covs: False
 # cov_dim is auto-calculated from cov_keys in the data transform

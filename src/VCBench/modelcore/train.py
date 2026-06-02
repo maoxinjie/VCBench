@@ -48,6 +48,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     # leaf parameters that we want to override directly
     parser.add_argument("--data.task", dest="data_task", type=str)
     parser.add_argument("--data.data_path", dest="data_data_path", type=str)
+    parser.add_argument("--data.split_key", dest="data_split_key", type=str)
 
     parser.add_argument("--train", dest="train", type=str)
     parser.add_argument("--test", dest="test", type=str)
@@ -96,6 +97,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument("--model.use_mask", dest="model_use_mask", type=str)
+    parser.add_argument("--model.use_control_mask", dest="model_use_control_mask", type=str)
     parser.add_argument("--model.use_cell_emb", dest="model_use_cell_emb", type=str)
     parser.add_argument("--model.diffusion_steps", dest="model_diffusion_steps", type=int)
     parser.add_argument("--model.n_selected_genes", dest="model_n_selected_genes", type=int)
@@ -168,6 +170,7 @@ def _apply_cli_overrides(cfg: DictConfig, args: argparse.Namespace | None) -> Di
         # "logger": "logger",
         "data_task": "data.task",
         "data_data_path": "data.data_path",
+        "data_split_key": "data.split_key",
         "train": "train",
         "test": "test",
         "test_ckpt_type": "test_ckpt_type",
@@ -191,6 +194,7 @@ def _apply_cli_overrides(cfg: DictConfig, args: argparse.Namespace | None) -> Di
         "data_transform_drug_map_path": "data.transform.drug_map_path",
         "data_transform_gene_map_path": "data.transform.gene_map_path",
         "model_use_mask": "model.use_mask",
+        "model_use_control_mask": "model.use_control_mask",
         "model_use_cell_emb": "model.use_cell_emb",
         "model_diffusion_steps": "model.diffusion_steps",
         "model_n_selected_genes": "model.n_selected_genes",
@@ -221,6 +225,7 @@ def _apply_cli_overrides(cfg: DictConfig, args: argparse.Namespace | None) -> Di
             "test",
             "data.transform.use_covs",
             "model.use_mask",
+            "model.use_control_mask",
             "model.use_cell_emb",
         }:
             value = _str2bool(value)

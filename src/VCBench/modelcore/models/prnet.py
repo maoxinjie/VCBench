@@ -121,6 +121,7 @@ class PRNet(PerturbationModel):
             datamodule: L.LightningDataModule | None = None,
             use_cell_emb: bool = False,
             use_mask: bool = False,  # Unified mask switch for training loss and evaluation
+            use_control_mask: bool = False,
             lr: float = 1e-3,
             wd: float = 1e-5,
             lr_scheduler_factor: float = 0.2,
@@ -159,6 +160,7 @@ class PRNet(PerturbationModel):
             lr_scheduler_total_steps=lr_scheduler_total_steps,
             lr_monitor_key=lr_monitor_key,
             use_mask=use_mask,  # Pass use_mask to base class
+            use_control_mask=use_control_mask,
         )
 
         self.save_hyperparameters(ignore=["datamodule"])
@@ -206,8 +208,7 @@ class PRNet(PerturbationModel):
         )
 
         # Encoder: [x_ctrl, c_emb, covariates?] -> z
-        encoder_input_dim = self.n_genes + comb_dimension \
-            if not self.use_cell_emb else self.embedding_dim+comb_dimension
+        encoder_input_dim = self._control_input_dim(self.use_cell_emb) + comb_dimension
         if self.use_covs:
             encoder_input_dim += self.n_total_covariates
         self.encoder = _PEncoder(
@@ -233,7 +234,7 @@ class PRNet(PerturbationModel):
 
     def forward(self, batch) -> Dict[str, torch.Tensor]:
         # Get control expression (use pert_cell_counts as fallback if control_cell_counts is None)
-        x_ctrl = batch.control_cell_counts if not self.use_cell_emb else batch.control_cell_emb
+        x_ctrl = self._get_control_input(batch, use_cell_emb=self.use_cell_emb)
 
         covariates = {}
         if self.use_covs:

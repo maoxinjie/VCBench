@@ -71,6 +71,26 @@ Set `parameters.data.transform.drug_map_path` in all `.yaml` files under `./swee
 ./tasks_data/model_related/SMILES_pert_features.pt
 ```
 
+## 5.1 Missing Values and `control_mask`
+
+VCBench now handles missing expression values in two stages:
+
+- `pert_cell_counts` and `control_cell_counts` are sanitized with `NaN/Inf -> 0` before they are passed to the model.
+- When `model.use_mask=true`, missing positions in `pert_cell_counts` are removed from the loss.
+
+Some models also support an explicit `control_mask` input:
+
+- Supported: `cpa`, `latent_additive`, `biolord`, `prnet`, `state_transition`
+- Not yet supported model-side (they still receive dataset-level zero-filled controls): `linear_additive`, `decoder_only`, `gears`, `scLAMBDA`
+
+For proteomics-style data with many missing control values, prefer enabling:
+
+```bash
+--model.use_control_mask true
+```
+
+when the selected model supports it.
+
 ## 6. GEARS Model Configuration
 
 For GEARS, the following settings are required:
@@ -152,6 +172,7 @@ python src/VCBench/modelcore/train.py \
   model=latent_additive \
   data.data_path=./tasks_data/unseen_perts/norman2019_comb_stack.h5ad \
   data.transform.gene_map_path=./tasks_data/model_related/ESM2_pert_features.pt \
+  model.use_control_mask=true \
   train=false \
   test=false
 ```

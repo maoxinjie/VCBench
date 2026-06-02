@@ -92,13 +92,14 @@ class StateTransitionPerturbationModel(PerturbationModel):
             lr_scheduler_max_lr=kwargs.get('lr_scheduler_max_lr'),
             lr_scheduler_total_steps=kwargs.get('lr_scheduler_total_steps'),
             lr_monitor_key=kwargs.get('lr_monitor_key'),
-            use_mask=kwargs.get('use_mask', False)
+            use_mask=kwargs.get('use_mask', False),
+            use_control_mask=kwargs.get('use_control_mask', False)
         )
 
         # Save or store relevant hyperparams
         self.use_covs = use_covs
         self.use_cell_emb = use_cell_emb
-        self.input_dim = self.embedding_dim if self.use_cell_emb else self.n_genes
+        self.input_dim = self._control_input_dim(self.use_cell_emb)
         self.output_dim = self.embedding_dim if self.use_cell_emb else self.n_genes
         if getattr(self, "use_mix_pert", False):
             # MixPertTransform does not have a single pert_dim; use gene/drug/env encoders directly later
@@ -378,10 +379,7 @@ class StateTransitionPerturbationModel(PerturbationModel):
         """
         Fetch control input (embedding or counts) with backward-compatible key handling.
         """
-        if self.use_cell_emb:
-            ctrl = batch.control_cell_emb
-        else:
-            ctrl = batch.control_cell_counts
+        ctrl = self._get_control_input(batch, use_cell_emb=self.use_cell_emb)
 
         if padded:
             return ctrl.reshape(-1, self.cell_sentence_len, self.input_dim)

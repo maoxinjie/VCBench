@@ -29,6 +29,7 @@ class CPA(PerturbationModel):
             self,
             use_cell_emb: bool =False,
             use_mask: bool = False,  # Unified mask switch for training loss and evaluation
+            use_control_mask: bool = False,
             context: dict | None = None,
             n_latent: int = 128,
             library_size: Literal["learned", "observed"] | None = None,
@@ -110,8 +111,9 @@ class CPA(PerturbationModel):
             lr_scheduler_gamma=lr_scheduler_gamma,
             use_mask=use_mask,  # Pass use_mask to base class
         )
-        self.n_input_features=self.embedding_dim if use_cell_emb else self.n_genes
         self.use_cell_emb = use_cell_emb
+        self.use_control_mask = use_control_mask and not use_cell_emb
+        self.n_input_features = self.embedding_dim if use_cell_emb else self.n_genes * (2 if self.use_control_mask else 1)
         self.save_hyperparameters(ignore=["datamodule"])
         self.automatic_optimization = False
         base_n_perts = datamodule.train_dataset.transform.n_perts
@@ -251,6 +253,25 @@ class CPA(PerturbationModel):
             adv_modules.append(self.covars_adversary_classifiers)
         self.adversary_modules = nn.ModuleList([m for m in adv_modules if m is not None])
 
+    def _prepare_control_input(self, batch):
+        if hasattr(batch, "controls"):
+            return batch.controls
+
+        if self.use_cell_emb:
+            return batch.control_cell_emb
+
+        control_counts = batch.control_cell_counts
+        if not self.use_control_mask:
+            return control_counts
+
+        control_mask = getattr(batch, "control_mask", None)
+        if control_mask is None:
+            control_mask = torch.ones_like(control_counts)
+        else:
+            control_mask = control_mask.to(device=control_counts.device, dtype=control_counts.dtype)
+
+        return torch.cat([control_counts, control_mask], dim=-1)
+
     @property
     def start_adv_training(self):
         if self.n_warmup_epochs:
@@ -259,11 +280,7 @@ class CPA(PerturbationModel):
             return True
 
     def unpack_batch(self, batch):
-
-        if hasattr(batch, "controls"):
-            x = batch.controls  # batch_size, n_genes
-        else:
-            x = batch.control_cell_emb if self.use_cell_emb else batch.control_cell_counts
+        x = self._prepare_control_input(batch)
 
         perts = batch if getattr(self, "use_mix_pert", False) else batch[self.pert_key]
         covars_dict = {cov_key:batch[cov_key] for cov_key in self.cov_keys}

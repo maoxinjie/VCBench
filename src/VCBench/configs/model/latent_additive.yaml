@@ -1,6 +1,7 @@
 _target_: VCBench.modelcore.models.LatentAdditive
 use_cell_emb: False
 use_mask: true  # Unified mask switch for training loss and evaluation
+use_control_mask: false
 n_layers: 3
 encoder_width: 128
 latent_dim: 160

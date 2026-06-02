@@ -65,6 +65,14 @@ class scTrainDataset(Dataset):
         X_ctrl = control_adata.X
         self.X_pert = X_pert.toarray() if issparse(X_pert) else np.asarray(X_pert)
         self.X_ctrl = X_ctrl.toarray() if issparse(X_ctrl) else np.asarray(X_ctrl)
+
+        # Keep the original finite-value pattern so use_mask can ignore missing targets.
+        self.pert_valid_mask = np.isfinite(self.X_pert)
+        self.ctrl_valid_mask = np.isfinite(self.X_ctrl)
+
+        # Replace NaN/Inf before tensors reach the model; masked losses will ignore missing perturbed targets.
+        self.X_pert = np.nan_to_num(self.X_pert, nan=0.0, posinf=0.0, neginf=0.0)
+        self.X_ctrl = np.nan_to_num(self.X_ctrl, nan=0.0, posinf=0.0, neginf=0.0)
         
         # Convert to float32 and ensure contiguous memory layout (speed up tensor conversion)
         if self.X_pert.dtype != np.float32:
@@ -199,8 +207,12 @@ class scTrainDataset(Dataset):
         self.length = len(pert_obs) if predict_controls \
             else len(pert_obs)+ len(ctrl_obs)
             
+        self.ctrl_expression_mask = np.ascontiguousarray(self.ctrl_valid_mask.astype(np.float32))
+
         if self.mask_type=='cell':
-            self.pert_expression_mask = np.ascontiguousarray((self.X_pert > 0).astype(np.float32))
+            # cell mask now reacts to missing values: NaN/Inf positions are excluded from loss.
+            valid_and_expressed = self.pert_valid_mask & (self.X_pert > 0)
+            self.pert_expression_mask = np.ascontiguousarray(valid_and_expressed.astype(np.float32))
         elif self.mask_type is not None and self.mask_dict is not None:
             mask = [self.mask_dict[cellclass] for cellclass in self.pert_adata.obs['cellclass']]
             self.pert_expression_mask = np.ascontiguousarray(np.stack(mask, axis=0), dtype=np.float32)
@@ -355,6 +367,7 @@ class scTrainDataset(Dataset):
         # counts (using torch.from_numpy zero copy, data is already float32 contiguous array)
         out['pert_cell_counts'] = torch.from_numpy(self.X_pert[pert_idx])
         out['control_cell_counts'] = torch.from_numpy(self.X_ctrl[ctrl_idx])
+        out['control_mask'] = torch.from_numpy(self.ctrl_expression_mask[ctrl_idx])
         
         # mask
         if self.pert_expression_mask is not None:
@@ -394,6 +407,7 @@ class scTrainDataset(Dataset):
         # counts (using torch.from_numpy)
         out["pert_cell_counts"] = torch.from_numpy(self.X_pert[pert_idx])
         out["control_cell_counts"] = torch.from_numpy(self.X_ctrl[ctrl_idx])
+        out["control_mask"] = torch.from_numpy(self.ctrl_expression_mask[ctrl_idx])
         
         # mask
         if self.pert_expression_mask is not None:
