@@ -143,6 +143,12 @@ Current status:
 
 Recommendation for proteomics-style data with many missing control values: enable `model.use_control_mask=true` whenever the selected model supports it.
 
+For Biolord, `model.use_control_mask=true` is consumed by the model
+implementation. When `use_cell_emb=false`, the gene encoder receives the
+zero-filled control expression concatenated with the corresponding
+`control_mask`, so the model can distinguish true zero values from originally
+missing control entries.
+
 ---
 
 ## 4. Run Experiments
@@ -187,6 +193,38 @@ wandb agent --count 1 [entity/project/sweep_id]
 
 For single-run scripts such as `scripts/biolord.sh`, the default logger is
 `csv`; set `VCBENCH_LOGGER=wandb` to log the run to W&B.
+
+---
+
+### 4.3 Prediction-Only Export
+
+Use `src/VCBench/modelcore/predict_only.py` to load an existing checkpoint and
+export predictions without running training:
+
+```bash
+python src/VCBench/modelcore/predict_only.py \
+  --checkpoint /path/to/checkpoints/best.ckpt \
+  --target-h5ad /path/to/target.h5ad \
+  --split-key split_column_name \
+  --subset test \
+  --batch-size 300 \
+  --device cuda \
+  --output-h5ad /path/to/test_predictions.h5ad \
+  --output-csv /path/to/test_predictions.csv
+```
+
+The `.h5ad` output keeps the prediction matrix plus observation metadata. The
+CSV output is a cell-by-gene expression matrix only:
+
+```text
+cell_name,GENE_A,GENE_B,GENE_C
+cell_001,0.12,0.34,0.56
+cell_002,0.23,0.45,0.67
+```
+
+CSV metadata columns such as `sample_id`, `cell_line`, perturbation labels, and
+split labels are intentionally omitted. Use the `.h5ad` output when those
+metadata fields are needed.
 
 ---
 

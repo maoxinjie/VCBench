@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-csv",
         default=None,
-        help="Optional output csv path. If set, writes obs columns plus predicted genes.",
+        help="Optional output csv path. If set, writes a cell-by-gene expression matrix.",
     )
     parser.add_argument(
         "--batch-size",
@@ -331,15 +331,14 @@ def build_prediction_adata(
 
 
 def save_prediction_csv(pred_adata: ad.AnnData, output_csv: Path) -> None:
+    matrix = pred_adata.X.toarray() if hasattr(pred_adata.X, "toarray") else np.asarray(pred_adata.X)
     expr_df = pd.DataFrame(
-        np.asarray(pred_adata.X),
-        index=pred_adata.obs_names,
-        columns=pred_adata.var_names,
+        matrix,
+        index=pred_adata.obs_names.astype(str),
+        columns=pred_adata.var_names.astype(str),
     )
-    expr_df.insert(0, "obs_name", pred_adata.obs_names)
-    out_df = pd.concat([pred_adata.obs.reset_index(drop=True), expr_df.reset_index(drop=True)], axis=1)
     output_csv.parent.mkdir(parents=True, exist_ok=True)
-    out_df.to_csv(output_csv, index=False)
+    expr_df.to_csv(output_csv, index_label="cell_name")
 
 
 def main() -> None:

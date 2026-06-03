@@ -33,6 +33,7 @@ class BiolordStar(PerturbationModel):
         softplus_output: bool = True,
         n_total_covariates: int | None = None,
         use_mask: bool = False,  # Unified mask switch for training loss and evaluation
+        use_control_mask: bool = False,  # Include observed-control mask as model input when controls are incomplete
         use_covs: bool = False,  # Unified covariate usage parameter
         datamodule: L.LightningDataModule | None = None,
         **kwargs,
@@ -76,6 +77,7 @@ class BiolordStar(PerturbationModel):
             lr_scheduler_max_lr=lr_scheduler_max_lr,
             lr_scheduler_total_steps=lr_scheduler_total_steps,
             use_mask=use_mask,  # Pass use_mask to base class
+            use_control_mask=use_control_mask,
         )
         # Auto-configure covariate usage based on data transform's use_covs setting or parameter
         if hasattr(datamodule.train_dataset.transform, 'use_covs') and datamodule.train_dataset.transform.use_covs:
@@ -256,5 +258,4 @@ class BiolordStar(PerturbationModel):
             add_noise=False
         )
         return predicted_perturbed_expression
-
 
