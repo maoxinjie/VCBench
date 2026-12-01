@@ -1,10 +1,29 @@
 # VCBench
 
-VCBench is a unified framework for single-cell perturbation effect prediction and fair benchmarking. It supports multi-dataset, multi-model training workflows with reproducible experiment management based on Hydra + Weights & Biases (W&B).
+**VCBench: Benchmarking virtual cell models for in-the-wild perturbation response**
 
-Paper demo site: <https://maoxinjie.github.io/VCBench-demo/>
+[Demo website](https://maoxinjie.github.io/VCBench-demo/) ·
+[Demo source](https://github.com/maoxinjie/VCBench-demo) ·
+[Paper (arXiv)](https://arxiv.org/abs/2604.27646) ·
+[Citation](#citation)
 
-arXiv: <https://arxiv.org/abs/2604.27646/>
+VCBench evaluates how virtual cell models predict perturbation responses beyond
+the biological conditions represented during training. The benchmark covers
+unseen cell lines and donors, genetic and chemical perturbations, and transfer
+across studies.
+
+This repository provides the shared model implementations, data interfaces,
+training and prediction workflows, and evaluation backend used in VCBench.
+Experiments use Hydra configurations with CSV or Weights & Biases (W&B) logging.
+The [demo website](https://maoxinjie.github.io/VCBench-demo/) presents the
+benchmark design, figures, and result summaries; its source is maintained in
+[VCBench-demo](https://github.com/maoxinjie/VCBench-demo).
+
+The current code includes a built-in, version-pinned `cell_eval` backend,
+context-aware evaluation, and the shared runtime updates for data handling,
+control representations, and checkpoint recovery. See the
+[built-in evaluation guide](docs/CELL_EVAL_INTEGRATION.md) for the evaluation
+contract and source provenance.
 
 ---
 
@@ -54,7 +73,7 @@ VCBench/
 repository and imported as `VCBench._vendor.cell_eval`; VCBench does not invoke
 or require a separately installed `cell-eval` package.
 
-The production route is:
+Evaluation follows this path:
 
 ```text
 PerturbationModel
@@ -62,9 +81,9 @@ PerturbationModel
   -> VCBench._vendor.cell_eval.MetricsEvaluator
 ```
 
-Every run records the resolved evaluator module and source path in its
-manifest. See `docs/CELL_EVAL_INTEGRATION.md` for provenance and packaging
-details. The previous evaluator is available only through the explicit
+Each cell-eval evaluation writes the resolved evaluator module and source
+path to its manifest. See the [integration guide](docs/CELL_EVAL_INTEGRATION.md)
+for provenance and packaging details. The previous evaluator is available only through the explicit
 override `data.evaluation.backend=legacy`.
 
 ---
@@ -182,12 +201,14 @@ python src/VCBench/modelcore/train.py \
   model=latent_additive \
   data.data_path=./tasks_data/unseen_perts/norman2019_comb_stack.h5ad \
   data.transform.gene_map_path=./tasks_data/model_related/ESM2_pert_features.pt \
+  'data.cov_keys=[split_category]' \
+  'data.result_avg_keys=[split_category]' \
   model.use_control_mask=true \
   train=true \
   test=true
 ```
 
-Quick config check (no training):
+Print the composed configuration without loading data or running the model:
 
 ```bash
 python src/VCBench/modelcore/train.py \
@@ -195,8 +216,9 @@ python src/VCBench/modelcore/train.py \
   model=latent_additive \
   data.data_path=./tasks_data/unseen_perts/norman2019_comb_stack.h5ad \
   data.transform.gene_map_path=./tasks_data/model_related/ESM2_pert_features.pt \
-  train=false \
-  test=false
+  'data.cov_keys=[split_category]' \
+  'data.result_avg_keys=[split_category]' \
+  --cfg job
 ```
 
 ### 4.2 Use W&B Sweep
@@ -233,6 +255,9 @@ python src/VCBench/modelcore/predict_only.py \
   --output-h5ad /path/to/test_predictions.h5ad \
   --output-csv /path/to/test_predictions.csv
 ```
+
+If the checkpoint has been moved away from its original run directory, pass
+`--config /path/to/config.yaml` to supply the matching Hydra configuration.
 
 The `.h5ad` output keeps the prediction matrix plus observation metadata. The
 CSV output is a cell-by-gene expression matrix only:
@@ -321,10 +346,10 @@ Otherwise, sweep arguments may not be applied correctly.
 
 ```bash
 # 1) Config check only
-python src/VCBench/modelcore/train.py model=<your_model> train=false test=false
+python src/VCBench/modelcore/train.py model=<your_model> --cfg job
 
 # 2) One epoch
-python src/VCBench/modelcore/train.py model=<your_model> trainer.max_epochs=1 train=true test=false
+python src/VCBench/modelcore/train.py model=<your_model> trainer.min_epochs=0 trainer.max_epochs=1 train=true test=false
 
 # 3) Train + test
 python src/VCBench/modelcore/train.py model=<your_model> train=true test=true
@@ -351,19 +376,40 @@ python src/VCBench/modelcore/train.py model=<your_model> train=true test=true
 
 ## 8. Related Documents
 
-- `NEW_MODEL_INTEGRATION.md`: full guide for integrating new models.
-- `RUN_TUTORIAL.md`: data preparation and experiment running guide.
-- `docs/CELL_EVAL_INTEGRATION.md`: built-in evaluation backend and provenance.
+- [NEW_MODEL_INTEGRATION.md](NEW_MODEL_INTEGRATION.md): full guide for integrating new models.
+- [RUN_TUTORIAL.md](RUN_TUTORIAL.md): data preparation and experiment running guide.
+- [Cell-eval integration](docs/CELL_EVAL_INTEGRATION.md): built-in evaluation backend and provenance.
 
 ---
 
-## Acknowledgement
-
-The overall implementation and project organization are built on top of [PerturBench](https://github.com/altoslabs/perturbench).
-
 ## Citation
 
-If you use VCBench in your research, or build upon its framework design, please also cite PerturBench:
+If you use VCBench, its benchmark design, or its code in your research, please
+cite our paper:
+
+**Xinjie Mao et al.** *VCBench: Benchmarking virtual cell models for in-the-wild
+perturbation response.* arXiv:2604.27646, 2026.
+[arXiv](https://arxiv.org/abs/2604.27646) ·
+[DOI](https://doi.org/10.48550/arXiv.2604.27646)
+
+```bibtex
+@misc{mao2026vcbench,
+  title         = {{VCBench}: Benchmarking virtual cell models for in-the-wild perturbation response},
+  author        = {Mao, Xinjie and Zhang, Songming and Wen, Qianhong and Wen, Xiangyu and Jin, Kedu and Xu, Sheng and Wu, Hao and Yu, Lang and Li, Yuqiang and Bai, Lei and Liu, Qi and Ding, Ning and Sun, Siqi and Gao, Zhangyang and Chen, Shuizhou},
+  year          = {2026},
+  eprint        = {2604.27646},
+  archivePrefix = {arXiv},
+  primaryClass  = {q-bio.CB},
+  doi           = {10.48550/arXiv.2604.27646},
+  url           = {https://arxiv.org/abs/2604.27646}
+}
+```
+
+## Acknowledgements
+
+VCBench builds on [PerturBench](https://github.com/altoslabs/perturbench).
+Please also acknowledge and cite PerturBench when using its underlying
+framework components:
 
 ```bibtex
 @article{wu2025perturbench,
@@ -373,3 +419,9 @@ If you use VCBench in your research, or build upon its framework design, please 
   year={2024}
 }
 ```
+
+The built-in evaluation backend incorporates MIT-licensed source from
+[Arc Institute's cell-eval](https://github.com/ArcInstitute/cell-eval).
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and
+[the integration guide](docs/CELL_EVAL_INTEGRATION.md) for the pinned version
+and source record.
