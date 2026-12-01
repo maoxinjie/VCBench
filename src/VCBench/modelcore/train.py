@@ -253,9 +253,6 @@ def _apply_cli_overrides(cfg: DictConfig, args: argparse.Namespace | None) -> Di
         
         OmegaConf.update(cfg, key, value, merge=False)
 
-    # Allow dynamic batch_size adjustment for all models (including state_sm)
-    # Removed forced batch_size setting - models should handle batch_size requirements internally if needed
-
     return cfg
 
 
@@ -341,28 +338,13 @@ def train(runtime_context: dict):
     if cfg.get("seed"):
         L.seed_everything(cfg.seed, workers=True)
 
-    # Set sample_mode and cell_set_len based on model type
-    # Model decides data packaging mode: cell-wise [B,G] vs set-wise [B,S,G]
-    model_target = cfg.model.get("_target_", "")
-    is_state_transition = "StateTransitionPerturbationModel" in model_target or "state_transition" in model_target.lower()
-    
-    # Set sample_mode: "set" for state_transition models, "cell" for others
-    # Only auto-set if not already specified via CLI/config
+    # Default to cell-wise data; set-wise sampling is configured explicitly.
     if cfg.data.get("sample_mode") is None:
-        sample_mode = "set" if is_state_transition else "cell"
-        OmegaConf.update(cfg, "data.sample_mode", sample_mode, merge=False)
-    else:
-        sample_mode = cfg.data.get("sample_mode")
-    
-    # Set cell_set_len: 128 (or from model config) for state_transition, None for others
-    # Only auto-set if not already specified via CLI/config
-    if cfg.data.get("cell_set_len") is None:
-        cell_set_len = cfg.model.get("cell_set_len", 128) if is_state_transition else None
-        OmegaConf.update(cfg, "data.cell_set_len", cell_set_len, merge=False)
-    else:
-        cell_set_len = cfg.data.get("cell_set_len")
-    
-    log.info(f"Model {model_target}: sample_mode={sample_mode}, cell_set_len={cell_set_len}")
+        OmegaConf.update(cfg, "data.sample_mode", "cell", merge=False)
+    log.info(
+        "Data sampling: sample_mode=%s, cell_set_len=%s",
+        cfg.data.get("sample_mode"), cfg.data.get("cell_set_len"),
+    )
 
     log.info("Instantiating datamodule <%s>", cfg.data._target_)
     datamodule: L.LightningDataModule =hydra.utils.instantiate(
@@ -383,14 +365,14 @@ def train(runtime_context: dict):
     model_target = cfg.get("model", {}).get("_target_", "")
     model_name = model_target.split('.')[-1].lower()
     
-    # If logger.wandb.name is default "gears" or unset, update it before creation
+    # Generate a descriptive run name before creating loggers.
     auto_name = get_auto_experiment_name(cfg, model_name)
     log.info("Instantiating loggers...")
     # Try to instantiate loggers; if wandb initialization fails, continue with other loggers
 
     loggers: List[Logger] = multi_instantiate(cfg.get("logger"))
     
-    # Double check: if logger is already created but name is still gears, set it again
+    # Apply the generated name to initialized wandb runs as well.
     for logger in loggers:
         if isinstance(logger, WandbLogger):
             logger.experiment.name = auto_name

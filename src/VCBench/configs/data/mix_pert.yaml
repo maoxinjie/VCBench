@@ -25,12 +25,9 @@ val_num_workers: 2
 test_num_workers: 2
 task: null                                                  # Task name for external CSV split: unseen_cell / single_dataset_test / single_dataset_two_cellline / two_datasets_two_celllines
 split_dir: null                                             # Base directory for split CSV files (default: ./split)
-# cell_set_len and sample_mode are automatically set by train.py based on model type:
-# - state_transition models: sample_mode=set, cell_set_len from model config (default 128)
-# - other models: sample_mode=cell, cell_set_len=None
-# Do not set cell_set_len here manually!
+# Configure sample_mode=set and cell_set_len explicitly for set-wise sampling.
 sample_mode: cell
-cell_set_len: 128
+cell_set_len: null
 n_top_hvgs: null                                        # If not null, only use top n_top_hvgs genes during training
 # splitter:
 #   max_heldout_fraction_per_covariate: 0.7               # Override splitter parameters

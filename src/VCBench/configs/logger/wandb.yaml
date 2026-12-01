@@ -2,7 +2,7 @@ wandb:
   _target_: lightning.pytorch.loggers.WandbLogger
   project: VCBench
   save_dir: ${paths.output_dir}
-  name: gears
+  name: vcbench
   tags: ["hydra", "lightning", "VCBench"]
 
   # Key configuration: Completely disable environment scanning

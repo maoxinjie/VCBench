@@ -1,6 +1,4 @@
 from .base import PerturbationModel
-from .state_transition import StateTransitionPerturbationModel
-from .gears import  GEARS
 from .genepert import GenePert
 from .sclambda import scLAMBDA
 from .latent_additive import LatentAdditive

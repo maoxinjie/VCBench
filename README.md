@@ -37,7 +37,6 @@ On a Linux GPU machine, run the following commands in the project root:
 ```bash
 conda env create -f ./vcbench.yml
 conda activate vcbench
-pip install torch-scatter==2.1.2 -f https://data.pyg.org/whl/torch-2.8.0+cu128.html
 pip install -e .
 ```
 
@@ -137,28 +136,7 @@ files, use the same layout:
 ./tasks_data/model_related/SMILES_pert_features.pt
 ```
 
-### 3.4 Additional GEARS Configuration
-
-GEARS also needs precomputed `go.csv` and `co-express.csv` directories. Place
-them under `./tasks_data/gears_norman` and `./tasks_data/gears_replogle`, then
-set `parameters.model.data_path` accordingly:
-
-```yaml
-./tasks_data/gears_norman
-```
-
-```yaml
-./tasks_data/gears_replogle
-```
-
-- In `./src/VCBench/configs/model/gears.yaml`, set:
-
-```yaml
-gene2go_path: ${paths.data_dir}/model_related/gene2go.pkl
-gene_set_path: ${paths.data_dir}/model_related/essential_all_data_pert_genes.pkl
-```
-
-### 3.5 Missing Values, `use_mask`, and `control_mask`
+### 3.4 Missing Values, `use_mask`, and `control_mask`
 
 VCBench now distinguishes between missing targets and missing control inputs.
 
@@ -178,8 +156,8 @@ This tells the model which entries in `control_cell_counts` were originally miss
 
 Current status:
 
-- Models with explicit `control_mask` support: `cpa`, `latent_additive`, `biolord`, `prnet`, `state_transition`
-- Models that currently only use dataset-level missing-value handling (`NaN -> 0` on control input, plus `use_mask` on targets when available): `linear_additive`, `decoder_only`, `gears`, `scLAMBDA`
+- Models with explicit `control_mask` support: `cpa`, `latent_additive`, `biolord`, `prnet`
+- Models that currently only use dataset-level missing-value handling (`NaN -> 0` on control input, plus `use_mask` on targets when available): `linear_additive`, `decoder_only`, `scLAMBDA`
 
 Recommendation for proteomics-style data with many missing control values: enable `model.use_control_mask=true` whenever the selected model supports it.
 

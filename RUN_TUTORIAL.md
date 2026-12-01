@@ -27,9 +27,7 @@ VCBench/
 │   │   └── SrivatsanTrapnell2020_sciplex3_stack_hvg_split.h5ad
 │   └── model_related/
 │       ├── ESM2_pert_features.pt
-│       ├── SMILES_pert_features.pt
-│       ├── gene2go.pkl
-│       └── essential_all_data_pert_genes.pkl
+│       └── SMILES_pert_features.pt
 ```
 
 ## 4. Configure Data Paths
@@ -80,8 +78,8 @@ VCBench now handles missing expression values in two stages:
 
 Some models also support an explicit `control_mask` input:
 
-- Supported: `cpa`, `latent_additive`, `biolord`, `prnet`, `state_transition`
-- Not yet supported model-side (they still receive dataset-level zero-filled controls): `linear_additive`, `decoder_only`, `gears`, `scLAMBDA`
+- Supported: `cpa`, `latent_additive`, `biolord`, `prnet`
+- Not yet supported model-side (they still receive dataset-level zero-filled controls): `linear_additive`, `decoder_only`, `scLAMBDA`
 
 For proteomics-style data with many missing control values, prefer enabling:
 
@@ -91,40 +89,7 @@ For proteomics-style data with many missing control values, prefer enabling:
 
 when the selected model supports it.
 
-## 6. GEARS Model Configuration
-
-For GEARS, the following settings are required:
-
-### Set Data Paths
-
-- Set `parameters.model.data_path` in `./sweep/norman/no-stack/gears.yaml` to:
-  ```yaml
-  ./tasks_data/gears_norman
-  ```
-
-- Set `parameters.model.data_path` in `./sweep/replogle/no-stack/gears.yaml` to:
-  ```yaml
-  ./tasks_data/gears_replogle
-  ```
-
-These GEARS directories must contain the precomputed `go.csv` and
-`co-express.csv` files.
-
-### Set Gene Mapping Paths
-
-Set the following parameters in `./src/VCBench/configs/model/gears.yaml`:
-
-- Set `gene2go_path` to:
-  ```yaml
-  ${paths.data_dir}/model_related/gene2go.pkl
-  ```
-
-- Set `gene_set_path` to:
-  ```yaml
-  ${paths.data_dir}/model_related/essential_all_data_pert_genes.pkl
-  ```
-
-## 7. Environment Configuration
+## 6. Environment Configuration
 
 ### Install and Activate Environment
 
@@ -133,7 +98,6 @@ First, switch to the project root directory in the terminal:
 ```bash
 conda env create -f ./vcbench.yml
 conda activate vcbench
-pip install torch-scatter==2.1.2 -f https://data.pyg.org/whl/torch-2.8.0+cu128.html
 pip install -e .
 ```
 
@@ -148,7 +112,7 @@ wandb login
 
 Enter your API KEY.
 
-## 8. Run Experiments
+## 7. Run Experiments
 
 You can run all `.yaml` files under `./sweep` as follows:
 
@@ -160,7 +124,7 @@ The terminal will return: Run Sweep Agent With: xxxxx
 
 Copy and paste `xxxxx` into the terminal and press Enter to start the process.
 
-## 9. Check Progress
+## 8. Check Progress
 
 Log in to WandB in your browser to check the progress.
 

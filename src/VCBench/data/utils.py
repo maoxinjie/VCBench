@@ -19,9 +19,6 @@ from .types import FrozenDictKeyMap
 import numpy as np
 import pandas as pd
 import os
-import pickle
-from tqdm import tqdm
-from  multiprocessing import Pool
 
 log = logging.getLogger(__name__)
 
@@ -211,111 +208,6 @@ def batch_dataloader(
     dataloader = DataLoader(dataset, sampler=batch_sampler, **kwargs)
     return dataloader
 
-class GraphBuilder:
-    def __init__(self,data_dir,pert_key,control_val,comb_delim='+',num_workers=25):
-        self.k=None
-        self.threshold=None
-        self.data_dir=data_dir
-        self.num_workers=num_workers
-        self.pert_key=pert_key
-        self.control_val=control_val
-        self.comb_delim=comb_delim
-        if not os.path.exists(self.data_dir):
-            os.makedirs(self.data_dir)
-
-    def get_GO_edge_list(self,args):
-        """
-        Get gene ontology edge list
-        """
-        g1, gene2go = args
-        edge_list = []
-        for g2 in gene2go.keys():
-            score = len(gene2go[g1].intersection(gene2go[g2])) / len(
-                gene2go[g1].union(gene2go[g2]))
-            if score > self.threshold:
-                edge_list.append((g2, g1, score))
-                edge_list.sort(key=lambda x: -x[2])
-        return edge_list[:self.k+1]
-
-    def make_GO(self,gene2go):
-        """
-        Creates Gene Ontology graph from a custom set of genes
-        """
-        fname = os.path.join(self.data_dir, "go.csv")
-        if os.path.exists(fname):
-            return pd.read_csv(fname)
-
-
-        print('Creating custom GO graph, this can take a few minutes')
-
-        with Pool(self.num_workers) as p:
-            all_edge_list = list(
-                tqdm(p.imap(self.get_GO_edge_list, ((g, gene2go) for g in gene2go.keys())),
-                     total=len(gene2go.keys())))
-        edge_list = []
-        print('Concat edge list')
-        for i in tqdm(all_edge_list):
-            edge_list = edge_list + i
-
-        df_out = pd.DataFrame(edge_list).rename(
-            columns={0: 'source', 1: 'target', 2: 'importance'})
-
-        print('Saving GO_df to file')
-        df_out.to_csv(fname, index=False)
-        print('Done!')
-
-        return df_out
-
-    def get_similarity_network(self,network_type,control_adata, threshold, k,
-                               gene2go):
-        self.k=k
-        self.threshold=threshold
-        if network_type == 'co-express':
-            df_out = self.get_coexpression_network_from_train(control_adata)
-        elif network_type == 'go':
-            df_out = self.make_GO(gene2go)
-
-        return df_out
-
-    def get_coexpression_network_from_train(self,control_adata):
-
-        fname = os.path.join(self.data_dir, "co-express.csv")
-        if os.path.exists(fname):
-            return pd.read_csv(fname)
-
-        threshold=self.threshold
-        adata=control_adata
-        k=self.k
-        if os.path.exists(fname):
-            return pd.read_csv(fname)
-        else:
-            gene_list = [f for f in adata.var_names.values]
-            idx2gene = dict(zip(range(len(gene_list)), gene_list))
-            X_tr = adata.X
-
-            from scipy.sparse import issparse
-            if issparse(X_tr):
-                X_tr = X_tr.toarray()
-
-            out = np_pearson_cor(X_tr, X_tr)
-            out[np.isnan(out)] = 0
-            out = np.abs(out)
-
-            out_sort_idx = np.argsort(out)[:, -(k + 1):]
-            out_sort_val = np.sort(out)[:, -(k + 1):]
-
-            df_g = []
-            for i in range(out_sort_idx.shape[0]):
-                target = idx2gene[i]
-                for j in range(out_sort_idx.shape[1]):
-                    df_g.append((idx2gene[out_sort_idx[i, j]], target, out_sort_val[i, j]))
-
-            df_g = [i for i in df_g if i[2] > threshold]
-            df_co_expression = pd.DataFrame(df_g).rename(columns={0: 'source',
-                                                                  1: 'target',
-                                                                  2: 'importance'})
-            df_co_expression.to_csv(fname, index=False)
-            return df_co_expression
 
 
 def np_pearson_cor(x, y):
