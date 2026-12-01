@@ -1,0 +1,11 @@
+{
+  "distribution": "cell-eval",
+  "license": "MIT",
+  "namespace": "VCBench._vendor.cell_eval",
+  "source_artifact": "cell_eval-0.6.6-py3-none-any.whl",
+  "source_sha256": "fcf72a07fb08c696695d678b29b027807460bcf91bce831eb055360d997e29d4",
+  "source_url": "https://files.pythonhosted.org/packages/ef/30/57fe8c122ae44209eb14182105e91188261ab489057bdbc61000e639af96/cell_eval-0.6.6-py3-none-any.whl",
+  "upstream_project": "https://github.com/ArcInstitute/cell-eval",
+  "vendored_on": "2026-08-11",
+  "version": "0.6.6"
+}

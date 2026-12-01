@@ -55,6 +55,10 @@ class CPA(PerturbationModel):
             adv_weight: float = 1.0,
             dropout: float = 0.1,
             penalty_weight: float = 10.0,
+            counterfactual_recon_weight: float = 1.0,
+            autoencoding_recon_weight: float = 1.0,
+            residual_control_skip: bool = False,
+            residual_delta_uses_basal: bool = True,
             adv_steps: int = 7,
             n_warmup_epochs: int = 5,
             use_covs: bool = True,  # Unified covariate usage parameter
@@ -118,7 +122,7 @@ class CPA(PerturbationModel):
         self.automatic_optimization = False
         base_n_perts = datamodule.train_dataset.transform.n_perts
         self.n_perts = (
-            self.gene_pert_dim + self.drug_pert_dim + self.env_pert_dim
+            self.gene_pert_dim + self.drug_pert_dim + self.env_pert_dim + self.crispr_pert_dim
             if getattr(self, "use_mix_pert", False)
             else base_n_perts
         )
@@ -131,6 +135,10 @@ class CPA(PerturbationModel):
         self.kl_weight = kl_weight
         self.adv_weight = adv_weight
         self.penalty_weight = penalty_weight
+        self.counterfactual_recon_weight = counterfactual_recon_weight
+        self.autoencoding_recon_weight = autoencoding_recon_weight
+        self.residual_control_skip = residual_control_skip
+        self.residual_delta_uses_basal = residual_delta_uses_basal
         self.adv_classifier_hidden_dim = adv_classifier_hidden_dim
         self.adv_classifier_n_layers = adv_classifier_n_layers
         self.dropout = dropout
@@ -150,13 +158,23 @@ class CPA(PerturbationModel):
         # add decoder_distribution
         self.decoder_distribution = decoder_distribution
 
-        self.encoder = VariationalEncoder(
-            input_dim=self.n_input_features,
-            hidden_dim=self.hidden_dim,
-            latent_dim=self.n_latent,
-            n_layers=self.n_layers_encoder,
-            dropout=self.dropout,
-        )
+        if self.variational:
+            self.encoder = VariationalEncoder(
+                input_dim=self.n_input_features,
+                hidden_dim=self.hidden_dim,
+                latent_dim=self.n_latent,
+                n_layers=self.n_layers_encoder,
+                dropout=self.dropout,
+            )
+        else:
+            self.encoder = MLP(
+                input_dim=self.n_input_features,
+                hidden_dim=self.hidden_dim,
+                output_dim=self.n_latent,
+                n_layers=self.n_layers_encoder,
+                dropout=self.dropout,
+                elementwise_affine=elementwise_affine,
+            )
 
         if self.use_covs:
             self.covars_encoder = getattr(datamodule.train_dataset.transform, "cov_maps", {})
@@ -272,15 +290,44 @@ class CPA(PerturbationModel):
 
         return torch.cat([control_counts, control_mask], dim=-1)
 
+    def _prepare_perturbed_input(self, batch):
+        if self.use_cell_emb:
+            return batch.pert_cell_emb
+
+        perturbed_counts = batch.pert_cell_counts
+        if not self.use_control_mask:
+            return perturbed_counts
+
+        perturbed_mask = getattr(batch, "mask", None)
+        if perturbed_mask is None:
+            perturbed_mask = torch.ones_like(perturbed_counts)
+        else:
+            perturbed_mask = perturbed_mask.to(
+                device=perturbed_counts.device,
+                dtype=perturbed_counts.dtype,
+            )
+
+        return torch.cat([perturbed_counts, perturbed_mask], dim=-1)
+
+    def _get_residual_base(self, batch, use_perturbed_input: bool = False):
+        if use_perturbed_input:
+            return batch.pert_cell_counts
+        return batch.control_cell_counts
+
     @property
     def start_adv_training(self):
+        if self.residual_control_skip and not self.residual_delta_uses_basal:
+            return False
         if self.n_warmup_epochs:
-            return self.current_epoch > self.n_warmup_epochs
+            return self.current_epoch >= self.n_warmup_epochs
         else:
             return True
 
-    def unpack_batch(self, batch):
-        x = self._prepare_control_input(batch)
+    def unpack_batch(self, batch, use_perturbed_input: bool = False):
+        if use_perturbed_input:
+            x = self._prepare_perturbed_input(batch)
+        else:
+            x = self._prepare_control_input(batch)
 
         perts = batch if getattr(self, "use_mix_pert", False) else batch[self.pert_key]
         covars_dict = {cov_key:batch[cov_key] for cov_key in self.cov_keys}
@@ -343,7 +390,7 @@ class CPA(PerturbationModel):
             z_no_pert=z_no_pert,
             z_basal=z_basal,
             z_covs=z_covs,
-            z_pert=z_pert.sum(dim=1),
+            z_pert=z_pert,
             library=library,
             qz=qz,
         )
@@ -352,8 +399,15 @@ class CPA(PerturbationModel):
             self,
             z: torch.Tensor,
             library: torch.Tensor | None = None,
+            residual_base: torch.Tensor | None = None,
     ):
         predictions = self.decoder(z)
+        if self.residual_control_skip and residual_base is not None:
+            residual_base = residual_base.to(
+                device=predictions.device,
+                dtype=predictions.dtype,
+            )
+            predictions = residual_base + predictions
         return {
             "predictions": predictions,
             "pz": Normal(torch.zeros_like(z), torch.ones_like(z)),
@@ -381,6 +435,136 @@ class CPA(PerturbationModel):
     def _get_perturbations(self, batch):
         return batch
 
+    def _perturbation_targets(self, perturbations, batch):
+        if self.multi_label_perts:
+            dims = {
+                "gene_pert": self.gene_pert_dim,
+                "drug_pert": self.drug_pert_dim,
+                "env_pert": self.env_pert_dim,
+                "crispr_pert": self.crispr_pert_dim,
+            }
+            batch_size = batch.pert_cell_counts.shape[0]
+            device = batch.pert_cell_counts.device
+            pieces = []
+            for name, dim in dims.items():
+                if dim is None or dim <= 0:
+                    continue
+                value = getattr(batch, name, None)
+                if value is None:
+                    pieces.append(torch.zeros(batch_size, dim, device=device))
+                    continue
+                value = value.float()
+                if value.dim() == 3:
+                    value = value.sum(dim=1)
+                if value.shape[-1] != dim:
+                    padded = torch.zeros(batch_size, dim, device=value.device, dtype=value.dtype)
+                    width = min(dim, value.shape[-1])
+                    padded[:, :width] = value[:, :width]
+                    value = padded
+                pieces.append(value)
+            if pieces:
+                return torch.cat(pieces, dim=-1).clamp(max=1.0)
+            if isinstance(perturbations, torch.Tensor):
+                target = perturbations.float()
+                if target.dim() == 3:
+                    target = target.sum(dim=1)
+                return target.clamp(max=1.0)
+            return None
+
+        if isinstance(perturbations, torch.Tensor):
+            if perturbations.dtype in (torch.long, torch.int64) and perturbations.dim() == 1:
+                return perturbations
+            if perturbations.dim() > 1:
+                return perturbations.float().argmax(dim=-1)
+        if hasattr(batch, self.pert_key):
+            value = getattr(batch, self.pert_key)
+            if isinstance(value, torch.Tensor) and value.dim() > 1:
+                return value.float().argmax(dim=-1)
+        return None
+
+    def _covariate_targets(self, covariates):
+        targets = {}
+        for covar, values in covariates.items():
+            if not isinstance(values, torch.Tensor):
+                continue
+            if values.dtype in (torch.long, torch.int64) and values.dim() == 1:
+                targets[covar] = values
+            elif values.dim() > 1:
+                targets[covar] = values.float().argmax(dim=-1)
+        return targets
+
+    def _classifier_penalty(self, logits, z_basal):
+        if logits is None or not z_basal.requires_grad:
+            return z_basal.new_zeros(())
+        scalar = logits.sum()
+        grad = torch.autograd.grad(
+            scalar,
+            z_basal,
+            create_graph=True,
+            retain_graph=True,
+            only_inputs=True,
+            allow_unused=True,
+        )[0]
+        if grad is None:
+            return z_basal.new_zeros(())
+        return grad.pow(2).sum(dim=1).mean()
+
+    def adversarial_loss(
+            self,
+            z_basal: torch.Tensor,
+            perturbations,
+            covariates: dict[str, torch.Tensor],
+            batch,
+            detach_basal: bool = False,
+    ):
+        if detach_basal:
+            z_basal = z_basal.detach().requires_grad_(True)
+
+        zeros = z_basal.new_zeros(())
+        pert_logits = self.perturbation_adversary_classifier(z_basal)
+        pert_targets = self._perturbation_targets(perturbations, batch)
+        if pert_targets is None:
+            pert_loss = zeros
+            acc_perts = zeros
+            penalty_perts = zeros
+        elif self.multi_label_perts:
+            pert_targets = pert_targets.to(device=pert_logits.device, dtype=pert_logits.dtype)
+            pert_loss = F.binary_cross_entropy_with_logits(pert_logits, pert_targets)
+            pred = (torch.sigmoid(pert_logits) > 0.5).to(pert_targets.dtype)
+            acc_perts = (pred == pert_targets).float().mean()
+            penalty_perts = self._classifier_penalty(pert_logits, z_basal)
+        else:
+            pert_targets = pert_targets.to(device=pert_logits.device, dtype=torch.long)
+            pert_loss = F.cross_entropy(pert_logits, pert_targets)
+            acc_perts = (pert_logits.argmax(dim=-1) == pert_targets).float().mean()
+            penalty_perts = self._classifier_penalty(pert_logits, z_basal)
+
+        cov_targets = self._covariate_targets(covariates)
+        cov_losses = []
+        cov_penalties = []
+        if self.covars_adversary_classifiers is not None:
+            for covar, classifier in self.covars_adversary_classifiers.items():
+                if covar not in cov_targets:
+                    continue
+                logits = classifier(z_basal)
+                target = cov_targets[covar].to(device=logits.device, dtype=torch.long)
+                cov_losses.append(F.cross_entropy(logits, target))
+                cov_penalties.append(self._classifier_penalty(logits, z_basal))
+
+        cov_loss = torch.stack(cov_losses).mean() if cov_losses else zeros
+        penalty_covars = torch.stack(cov_penalties).mean() if cov_penalties else zeros
+        adv_loss = pert_loss + cov_loss
+
+        return {
+            "adv_loss": adv_loss,
+            "penalty_adv": penalty_perts + penalty_covars,
+            "penalty_covars": penalty_covars,
+            "penalty_perts": penalty_perts,
+            "acc_perts": acc_perts,
+            "covariate_classfier_loss": cov_loss,
+            "perturbation_classifier_loss": pert_loss,
+        }
+
     def loss(
             self,
             x: torch.Tensor,
@@ -390,6 +574,8 @@ class CPA(PerturbationModel):
             generative_outputs: dict[str, torch.Tensor],
             batch_idx: int,
             batch: Optional[dict] = None,
+            include_adversary: bool = True,
+            detach_adversary_basal: bool = False,
     ):
         """Computes the reconstruction loss (AE) or the ELBO (VAE)"""
         # Use expression mask for loss calculation - only compute loss on expressed genes
@@ -407,7 +593,11 @@ class CPA(PerturbationModel):
             # This computes mse_loss over valid genes per batch sample before averaging across the batch
             valid = mask.sum(dim=1)  # Specify batch dimension [batch]
             recon_loss_per_batch = (masked_loss * mask).sum(dim=1)  # [batch]
-            recon_loss = (recon_loss_per_batch / valid).nanmean()
+            valid_rows = valid > 0
+            if bool(valid_rows.any()):
+                recon_loss = (recon_loss_per_batch[valid_rows] / valid[valid_rows]).mean()
+            else:
+                recon_loss = recon_loss_per_batch.sum() * 0.0
 
         else:
             # Fallback to standard reconstruction loss when use_mask=False or no mask available
@@ -424,15 +614,24 @@ class CPA(PerturbationModel):
         else:
             kl_loss = torch.zeros_like(recon_loss)
 
-        adv_loss = {
-            "adv_loss": torch.zeros_like(recon_loss),
-            "penalty_adv": torch.zeros_like(recon_loss),
-            "penalty_covars": torch.zeros_like(recon_loss),
-            "penalty_perts": torch.zeros_like(recon_loss),
-            "acc_perts": torch.zeros_like(recon_loss),
-            "covariate_classfier_loss": torch.zeros_like(recon_loss),
-            "perturbation_classifier_loss": torch.zeros_like(recon_loss),
-        }
+        if include_adversary:
+            adv_loss = self.adversarial_loss(
+                inference_outputs["z_basal"],
+                perturbations,
+                covariates,
+                batch,
+                detach_basal=detach_adversary_basal,
+            )
+        else:
+            adv_loss = {
+                "adv_loss": torch.zeros_like(recon_loss),
+                "penalty_adv": torch.zeros_like(recon_loss),
+                "penalty_covars": torch.zeros_like(recon_loss),
+                "penalty_perts": torch.zeros_like(recon_loss),
+                "acc_perts": torch.zeros_like(recon_loss),
+                "covariate_classfier_loss": torch.zeros_like(recon_loss),
+                "perturbation_classifier_loss": torch.zeros_like(recon_loss),
+            }
 
         total_loss = (
                 recon_loss
@@ -462,12 +661,29 @@ class CPA(PerturbationModel):
     def forward(
             self,
             batch,
+            use_perturbed_input: bool = False,
     ):
-        x, perts, covars_dict = self.unpack_batch(batch).values()
+        x, perts, covars_dict = self.unpack_batch(
+            batch,
+            use_perturbed_input=use_perturbed_input,
+        ).values()
         inference_outputs = self.inference(x, perts, covars_dict)
 
+        decoder_z = inference_outputs["z"]
+        if self.residual_control_skip and not self.residual_delta_uses_basal:
+            decoder_z = inference_outputs["z_pert"] + inference_outputs["z_covs"]
+
+        residual_base = None
+        if self.residual_control_skip:
+            residual_base = self._get_residual_base(
+                batch,
+                use_perturbed_input=use_perturbed_input,
+            )
+
         generative_outputs = self.generative(
-            inference_outputs["z"], inference_outputs["library"]
+            decoder_z,
+            inference_outputs["library"],
+            residual_base=residual_base,
         )
         return inference_outputs, generative_outputs
 
@@ -475,48 +691,83 @@ class CPA(PerturbationModel):
         optimizer_generative, optimizer_adversary = self.optimizers()
 
         perturbations = self._get_perturbations(batch)
-        inference_outputs, generative_outputs = self.forward(batch)
-        losses = self.loss(
-            batch.pert_cell_counts,
-            perturbations,
-            {cov_key:batch[cov_key] for cov_key in self.cov_keys},
-            inference_outputs,
-            generative_outputs,
-            batch_idx,
-            batch=batch,
-        )
+        covariates = {cov_key: batch[cov_key] for cov_key in self.cov_keys}
+        update_adversary = self.start_adv_training and (batch_idx % self.adv_steps != 0)
 
-        total_loss = losses["total_loss"]
-        adv_loss = (
-                self.adv_weight * losses["adv_loss"]
-                + self.penalty_weight * losses["penalty_adv"]
-        )
-
-        if self.start_adv_training:
-            # Adversarial training stage: alternately update generator and adversary
-            if batch_idx % self.adv_steps == 0:
-                # Update generator (autoencoder part) using total_loss (always has gradients)
-                self.toggle_optimizer(optimizer_generative)
-                optimizer_generative.zero_grad()
-                self.manual_backward(total_loss)
-                optimizer_generative.step()
-                self.untoggle_optimizer(optimizer_generative)
-
-            else:
-                # Update adversary only when adv_loss is part of the computation graph and requires gradients
-                # In the current version, adv_loss may be zeros_like(recon_loss) and not require gradients,
-                # and calling backward on it would raise a "does not require grad" error.
-                if adv_loss.requires_grad:
-                    self.toggle_optimizer(optimizer_adversary)
-                    optimizer_adversary.zero_grad()
-                    self.manual_backward(adv_loss)
-                    optimizer_adversary.step()
-                    self.untoggle_optimizer(optimizer_adversary)
+        if update_adversary:
+            self.toggle_optimizer(optimizer_adversary)
+            optimizer_adversary.zero_grad()
+            inference_outputs, generative_outputs = self.forward(
+                batch,
+                use_perturbed_input=False,
+            )
+            losses = self.loss(
+                batch.pert_cell_counts,
+                perturbations,
+                covariates,
+                inference_outputs,
+                generative_outputs,
+                batch_idx,
+                batch=batch,
+                include_adversary=True,
+                detach_adversary_basal=True,
+            )
+            adv_loss = (
+                    losses["adv_loss"]
+                    + self.penalty_weight * losses["penalty_adv"]
+            )
+            self.manual_backward(adv_loss)
+            optimizer_adversary.step()
+            self.untoggle_optimizer(optimizer_adversary)
+            total_loss = losses["total_loss"]
+            losses["counterfactual_recon_loss"] = losses["recon_loss"]
+            losses["autoencoding_recon_loss"] = torch.zeros_like(losses["recon_loss"])
+            losses["hybrid_gen_loss"] = total_loss
 
         else:
-            gen_loss = losses["recon_loss"] + self.kl_weight * losses["kl_loss"]
             self.toggle_optimizer(optimizer_generative)
             optimizer_generative.zero_grad()
+            cf_inference_outputs, cf_generative_outputs = self.forward(
+                batch,
+                use_perturbed_input=False,
+            )
+            cf_losses = self.loss(
+                batch.pert_cell_counts,
+                perturbations,
+                covariates,
+                cf_inference_outputs,
+                cf_generative_outputs,
+                batch_idx,
+                batch=batch,
+                include_adversary=self.start_adv_training,
+            )
+            ae_inference_outputs, ae_generative_outputs = self.forward(
+                batch,
+                use_perturbed_input=True,
+            )
+            ae_losses = self.loss(
+                batch.pert_cell_counts,
+                perturbations,
+                covariates,
+                ae_inference_outputs,
+                ae_generative_outputs,
+                batch_idx,
+                batch=batch,
+                include_adversary=False,
+            )
+            cf_gen_loss = cf_losses["total_loss"] if self.start_adv_training else (
+                cf_losses["recon_loss"] + self.kl_weight * cf_losses["kl_loss"]
+            )
+            ae_gen_loss = ae_losses["recon_loss"] + self.kl_weight * ae_losses["kl_loss"]
+            gen_loss = (
+                self.counterfactual_recon_weight * cf_gen_loss
+                + self.autoencoding_recon_weight * ae_gen_loss
+            )
+            losses = dict(cf_losses)
+            losses["counterfactual_recon_loss"] = cf_losses["recon_loss"]
+            losses["autoencoding_recon_loss"] = ae_losses["recon_loss"]
+            losses["hybrid_gen_loss"] = gen_loss
+            total_loss = gen_loss
             self.manual_backward(gen_loss)
             optimizer_generative.step()
             self.untoggle_optimizer(optimizer_generative)
@@ -552,21 +803,43 @@ class CPA(PerturbationModel):
     def validation_step(self, data_tuple, batch_idx: int):
         batch,_=data_tuple
         perturbations = self._get_perturbations(batch)
-        inference_outputs, generative_outputs = self.forward(batch)
-        losses = self.loss(
+        cf_inference_outputs, cf_generative_outputs = self.forward(
+            batch,
+            use_perturbed_input=False,
+        )
+        cf_losses = self.loss(
             batch.pert_cell_counts,
             perturbations,
             {cov_key:batch[cov_key] for cov_key in self.cov_keys},
-            inference_outputs,
-            generative_outputs,
+            cf_inference_outputs,
+            cf_generative_outputs,
             batch_idx,
             batch=batch,
+            include_adversary=self.start_adv_training,
         )
-        total_loss = losses["total_loss"]
-        # Log both total_loss and recon_loss for better monitoring
-        # Note: total_loss can be negative due to adversarial training design
+        ae_inference_outputs, ae_generative_outputs = self.forward(
+            batch,
+            use_perturbed_input=True,
+        )
+        ae_losses = self.loss(
+            batch.pert_cell_counts,
+            perturbations,
+            {cov_key:batch[cov_key] for cov_key in self.cov_keys},
+            ae_inference_outputs,
+            ae_generative_outputs,
+            batch_idx,
+            batch=batch,
+            include_adversary=False,
+        )
+        total_loss = (
+            self.counterfactual_recon_weight * cf_losses["total_loss"]
+            + self.autoencoding_recon_weight * ae_losses["recon_loss"]
+        )
+        # val_recon_loss is the actual prediction path monitored by the runner.
         self.log("val_loss", total_loss, prog_bar=True, logger=True, batch_size=len(batch), on_step=True, on_epoch=True)
-        self.log("val_recon_loss", losses["recon_loss"], prog_bar=False, logger=True, batch_size=len(batch), on_step=True, on_epoch=True)
+        self.log("val_recon_loss", cf_losses["recon_loss"], prog_bar=False, logger=True, batch_size=len(batch), on_step=True, on_epoch=True)
+        self.log("val_counterfactual_recon_loss", cf_losses["recon_loss"], prog_bar=False, logger=True, batch_size=len(batch), on_step=True, on_epoch=True)
+        self.log("val_autoencoding_recon_loss", ae_losses["recon_loss"], prog_bar=False, logger=True, batch_size=len(batch), on_step=True, on_epoch=True)
         
         return total_loss
 

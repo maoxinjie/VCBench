@@ -10,7 +10,7 @@ n_layers_encoder: 3
 n_layers_pert_emb: 2
 n_layers_covar_emb: 1
 
-variational: True
+variational: False
 
 adv_classifier_n_layers: 2
 adv_classifier_hidden_dim: 128
@@ -19,9 +19,13 @@ lr: 1e-5
 wd: 1e-8
 
 dropout: 1e-1
-kl_weight: 1.0
+kl_weight: 0.0
 adv_weight: 1.0
 penalty_weight: 10.0
+counterfactual_recon_weight: 1.0
+autoencoding_recon_weight: 0.0
+residual_control_skip: true
+residual_delta_uses_basal: false
 adv_steps: 2
 n_warmup_epochs: 5
 

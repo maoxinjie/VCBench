@@ -243,7 +243,9 @@ class PRNet(PerturbationModel):
         device = x_ctrl.device
         # Use MixPertEncoder to get raw perturbation embedding, then adapt it
         c_raw = self.mix_pert_encoder(batch)
+        c_raw = torch.nan_to_num(c_raw, nan=0.0, posinf=1e4, neginf=-1e4)
         c_emb = self.adaptor(c_raw)
+        c_emb = torch.nan_to_num(c_emb, nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Merge covariates if using them
         merged_covariates = None
@@ -271,6 +273,7 @@ class PRNet(PerturbationModel):
             enc_in = torch.cat([enc_in, merged_covariates], dim=1)
         enc_out = self.encoder(enc_in)
         z = enc_out["z"]
+        z = torch.nan_to_num(z, nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Decoder input: [z, c_emb, n_emb, covariates?]
         # Use random noise as in original PRNet (not deterministic control state)
@@ -279,11 +282,15 @@ class PRNet(PerturbationModel):
         if self.use_covs and merged_covariates is not None:
             dec_in = torch.cat([dec_in, merged_covariates], dim=1)
         dec_out = self.decoder(dec_in)
+        enc_mu = enc_out.get("mu")
+        enc_logvar = enc_out.get("logvar")
         return {
-            "pred": dec_out["pred"],
-            "logvar": dec_out["logvar"],
-            "enc_mu": enc_out.get("mu"),
-            "enc_logvar": enc_out.get("logvar"),
+            "pred": torch.nan_to_num(dec_out["pred"], nan=0.0, posinf=1e4, neginf=-1e4),
+            "logvar": torch.nan_to_num(dec_out["logvar"], nan=0.0, posinf=10.0, neginf=-10.0),
+            "enc_mu": None if enc_mu is None else torch.nan_to_num(enc_mu, nan=0.0, posinf=1e4, neginf=-1e4),
+            "enc_logvar": None
+            if enc_logvar is None
+            else torch.nan_to_num(enc_logvar, nan=0.0, posinf=10.0, neginf=-10.0),
         }
 
     def _loss(

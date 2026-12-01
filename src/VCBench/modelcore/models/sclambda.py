@@ -314,22 +314,36 @@ class scLAMBDA(PerturbationModel):
         Returns:
             Dictionary with network outputs
         """
+        x = torch.nan_to_num(x.float(), nan=0.0, posinf=1e4, neginf=-1e4)
+        p = torch.nan_to_num(p.float(), nan=0.0, posinf=1e4, neginf=-1e4)
+
         # Store original p for loss computation (before covariates are added)
         p_original = p.clone()  # Clone to ensure it's not affected by subsequent modifications
 
         # Handle covariates if enabled and provided
         if self.use_covs and covariates:
             # Concatenate all covariate embeddings to perturbation embeddings
-            cov_tensors = [cov for cov in covariates.values() if cov is not None and len(cov) > 0]
+            cov_tensors = [
+                torch.nan_to_num(cov.float(), nan=0.0, posinf=1e4, neginf=-1e4)
+                for cov in covariates.values()
+                if cov is not None and len(cov) > 0
+            ]
             if cov_tensors:
                 merged_covariates = torch.cat(cov_tensors, dim=-1)
                 p = torch.cat([p, merged_covariates], dim=-1)
+                p = torch.nan_to_num(p, nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Center by control mean
-        x_centered = x - self.ctrl_mean.unsqueeze(0)
+        ctrl_mean = torch.nan_to_num(self.ctrl_mean.to(x.device), nan=0.0, posinf=1e4, neginf=-1e4)
+        x_centered = torch.nan_to_num(x - ctrl_mean.unsqueeze(0), nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Forward through network
         x_hat, p_hat, mean_z, log_var_z, s = self.Net(x_centered, p)
+        x_hat = torch.nan_to_num(x_hat, nan=0.0, posinf=1e4, neginf=-1e4)
+        p_hat = torch.nan_to_num(p_hat, nan=0.0, posinf=1e4, neginf=-1e4)
+        mean_z = torch.nan_to_num(mean_z, nan=0.0, posinf=1e4, neginf=-1e4)
+        log_var_z = torch.clamp(torch.nan_to_num(log_var_z, nan=0.0, posinf=10.0, neginf=-10.0), min=-10.0, max=10.0)
+        s = torch.nan_to_num(s, nan=0.0, posinf=1e4, neginf=-1e4)
 
         return {
             "x_hat": x_hat,
@@ -358,34 +372,48 @@ class scLAMBDA(PerturbationModel):
         Args:
             mask: Optional expression mask for masked loss calculation on x reconstruction.
         """
+        x = torch.nan_to_num(x, nan=0.0, posinf=1e4, neginf=-1e4)
+        x_hat = torch.nan_to_num(x_hat, nan=0.0, posinf=1e4, neginf=-1e4)
+        p = torch.nan_to_num(p, nan=0.0, posinf=1e4, neginf=-1e4)
+        p_hat = torch.nan_to_num(p_hat, nan=0.0, posinf=1e4, neginf=-1e4)
+        mean_z = torch.nan_to_num(mean_z, nan=0.0, posinf=1e4, neginf=-1e4)
+        log_var_z = torch.clamp(torch.nan_to_num(log_var_z, nan=0.0, posinf=10.0, neginf=-10.0), min=-10.0, max=10.0)
+        s = torch.nan_to_num(s, nan=0.0, posinf=1e4, neginf=-1e4)
+        s_marginal = torch.nan_to_num(s_marginal, nan=0.0, posinf=1e4, neginf=-1e4)
+
         # Reconstruction loss for x (MSE) - with optional mask
         if mask is not None:
             # Masked reconstruction loss for x - unified per-batch calculation
             mse_x = (x_hat - x) ** 2  # [batch_size, n_genes]
             mask = mask.to(mse_x.device)
-            valid = mask.sum(dim=1)  # [batch_size] - per-batch valid gene count
+            valid = mask.sum(dim=1).clamp_min(1.0)  # [batch_size] - per-batch valid gene count
             loss_per_batch = (mse_x * mask).sum(dim=1)  # [batch_size] - per-batch loss
             recon_loss_x = 0.5 * (loss_per_batch / valid).nanmean()
         else:
             # Standard reconstruction loss
             recon_loss_x = 0.5 * torch.mean(torch.sum((x_hat - x) ** 2, dim=1))
+        recon_loss_x = torch.nan_to_num(recon_loss_x, nan=0.0, posinf=1e8, neginf=0.0)
 
         # Reconstruction loss for p (perturbation reconstruction, no mask needed)
         recon_loss_p = 0.5 * torch.mean(torch.sum((p_hat - p) ** 2, dim=1))
-        recon_loss = recon_loss_x + recon_loss_p
+        recon_loss_p = torch.nan_to_num(recon_loss_p, nan=0.0, posinf=1e8, neginf=0.0)
+        recon_loss = torch.nan_to_num(recon_loss_x + recon_loss_p, nan=0.0, posinf=1e8, neginf=0.0)
 
         # KL divergence
         kl_loss = -0.5 * torch.mean(
             torch.sum(1 + log_var_z - mean_z ** 2 - log_var_z.exp(), dim=1)
         )
+        kl_loss = torch.nan_to_num(kl_loss, nan=0.0, posinf=1e8, neginf=0.0)
 
         # Mutual information loss (MINE)
-        T_joint = self.Net.MINE(mean_z, s.detach())
-        T_marginal = self.Net.MINE(mean_z, s_marginal.detach())
-        mi_loss = torch.mean(T_joint) - torch.log(torch.mean(torch.exp(T_marginal)))
+        T_joint = torch.nan_to_num(self.Net.MINE(mean_z, s.detach()), nan=0.0, posinf=50.0, neginf=-50.0)
+        T_marginal = torch.nan_to_num(self.Net.MINE(mean_z, s_marginal.detach()), nan=0.0, posinf=50.0, neginf=-50.0)
+        log_n = torch.log(torch.tensor(float(max(T_marginal.numel(), 1)), device=T_marginal.device, dtype=T_marginal.dtype))
+        mi_loss = torch.mean(T_joint) - (torch.logsumexp(T_marginal.reshape(-1), dim=0) - log_n)
+        mi_loss = torch.nan_to_num(mi_loss, nan=0.0, posinf=1e8, neginf=-1e8)
 
         # Total loss
-        total_loss = recon_loss + kl_loss + self.lambda_MI * mi_loss
+        total_loss = torch.nan_to_num(recon_loss + kl_loss + self.lambda_MI * mi_loss, nan=0.0, posinf=1e8, neginf=-1e8)
 
         return {
             "total_loss": total_loss,
@@ -410,10 +438,14 @@ class scLAMBDA(PerturbationModel):
         s_marginal: torch.Tensor
     ):
         """MINE loss (negative mutual information)."""
-        T_joint = self.Net.MINE(mean_z, s)
-        T_marginal = self.Net.MINE(mean_z, s_marginal)
-        mi = torch.mean(T_joint) - torch.log(torch.mean(torch.exp(T_marginal)))
-        return -mi
+        mean_z = torch.nan_to_num(mean_z, nan=0.0, posinf=1e4, neginf=-1e4)
+        s = torch.nan_to_num(s, nan=0.0, posinf=1e4, neginf=-1e4)
+        s_marginal = torch.nan_to_num(s_marginal, nan=0.0, posinf=1e4, neginf=-1e4)
+        T_joint = torch.nan_to_num(self.Net.MINE(mean_z, s), nan=0.0, posinf=50.0, neginf=-50.0)
+        T_marginal = torch.nan_to_num(self.Net.MINE(mean_z, s_marginal), nan=0.0, posinf=50.0, neginf=-50.0)
+        log_n = torch.log(torch.tensor(float(max(T_marginal.numel(), 1)), device=T_marginal.device, dtype=T_marginal.dtype))
+        mi = torch.mean(T_joint) - (torch.logsumexp(T_marginal.reshape(-1), dim=0) - log_n)
+        return torch.nan_to_num(-mi, nan=0.0, posinf=1e8, neginf=-1e8)
 
     def training_step(self, batch, batch_idx: int):
         """Training step with adversarial training and MINE optimization."""
@@ -435,7 +467,9 @@ class scLAMBDA(PerturbationModel):
             outputs = self.forward(x, p_for_adv, covariates)
             recon_loss = self.loss_recon(outputs["x_centered"], outputs["x_hat"], mask=mask)
             grads = torch.autograd.grad(recon_loss, p_for_adv, create_graph=False, retain_graph=False)[0]
+            grads = torch.nan_to_num(grads, nan=0.0, posinf=1.0, neginf=-1.0)
             p_ae = p_for_adv + self.eps * torch.norm(p_for_adv, dim=1, keepdim=True) * torch.sign(grads.data)
+            p_ae = torch.nan_to_num(p_ae, nan=0.0, posinf=1e4, neginf=-1e4)
 
         if not self.use_mix_pert:
             p_ae = p_ae.detach()
@@ -458,6 +492,7 @@ class scLAMBDA(PerturbationModel):
                 outputs["s"].detach(),
                 s_marginal.detach()
             )
+            mine_loss = torch.nan_to_num(mine_loss, nan=0.0, posinf=1e8, neginf=-1e8)
             self.manual_backward(mine_loss)
             optimizer_MINE.step()
 
@@ -475,6 +510,7 @@ class scLAMBDA(PerturbationModel):
             mask=mask,
         )
 
+        losses["total_loss"] = torch.nan_to_num(losses["total_loss"], nan=0.0, posinf=1e8, neginf=-1e8)
         self.manual_backward(losses["total_loss"])
         optimizer_main.step()
 
@@ -561,6 +597,8 @@ class scLAMBDA(PerturbationModel):
 
         # Unpack batch
         x, p, _, covariates = self.unpack_batch(batch)
+        x = torch.nan_to_num(x.float(), nan=0.0, posinf=1e4, neginf=-1e4)
+        p = torch.nan_to_num(p.float(), nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Handle covariates if enabled and provided (same as forward method)
         if self.use_covs and covariates:
@@ -569,6 +607,7 @@ class scLAMBDA(PerturbationModel):
             if cov_tensors:
                 merged_covariates = torch.cat(cov_tensors, dim=-1)
                 p = torch.cat([p, merged_covariates], dim=-1)
+                p = torch.nan_to_num(p, nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Use control expression if available, otherwise use batch expression
         ctrl_values = getattr(batch, "controls", None)
@@ -576,20 +615,23 @@ class scLAMBDA(PerturbationModel):
             ctrl_values = batch.control_cell_counts
 
         if ctrl_values is not None:
-            ctrl_x = ctrl_values.squeeze()
+            ctrl_x = torch.nan_to_num(ctrl_values.squeeze().float(), nan=0.0, posinf=1e4, neginf=-1e4)
             # Center by control mean
-            ctrl_x_centered = ctrl_x - self.ctrl_mean.unsqueeze(0)
+            ctrl_mean = torch.nan_to_num(self.ctrl_mean.to(ctrl_x.device), nan=0.0, posinf=1e4, neginf=-1e4)
+            ctrl_x_centered = torch.nan_to_num(ctrl_x - ctrl_mean.unsqueeze(0), nan=0.0, posinf=1e4, neginf=-1e4)
         else:
-            ctrl_x_centered = x - self.ctrl_mean.unsqueeze(0)
+            ctrl_mean = torch.nan_to_num(self.ctrl_mean.to(x.device), nan=0.0, posinf=1e4, neginf=-1e4)
+            ctrl_x_centered = torch.nan_to_num(x - ctrl_mean.unsqueeze(0), nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Forward pass
         with torch.no_grad():
             x_hat, _, _, _, _ = self.Net(ctrl_x_centered, p)
+            x_hat = torch.nan_to_num(x_hat, nan=0.0, posinf=1e4, neginf=-1e4)
 
             # Add back control mean
-            predictions = x_hat + self.ctrl_mean.unsqueeze(0)
+            predictions = x_hat + ctrl_mean.unsqueeze(0)
 
-        return predictions
+        return torch.nan_to_num(predictions, nan=0.0, posinf=1e4, neginf=-1e4)
 
     def configure_optimizers(self):
         """

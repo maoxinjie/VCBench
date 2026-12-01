@@ -38,6 +38,7 @@ class scInferenceDataset(Dataset):
         add_keys: List[str] | None = None,
         cellclass_mask_dict: Dict[str, np.ndarray] | None = None,
         mask_type: str | None = None,
+        transform_obs_df: pd.DataFrame | None = None,
         **kwargs
     ):
         super().__init__()
@@ -134,7 +135,9 @@ class scInferenceDataset(Dataset):
         self.ctrl_index_map = {name: i for i, name in enumerate(ctrl_obs.index)}
 
         # ====== Initialize transform ======
-        self.transform = transform(obs_df=pert_obs.copy())
+        self.transform = transform(
+            obs_df=(transform_obs_df if transform_obs_df is not None else pert_obs).copy()
+        )
 
         # ====== Build chunks ======
         if cell_set_len:

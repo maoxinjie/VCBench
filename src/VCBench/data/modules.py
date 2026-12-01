@@ -57,6 +57,7 @@ class PertDataModule(L.LightningDataModule):
                  split_dir: str | None = None,  # Base directory for split CSV files
                  split_key: str | None = None,  # obs column to copy into obs['split'] before train/val/test partitioning
                  cache_data: bool = True,  # Whether to enable data caching (pin to memory)
+                 share_transform_obs: bool = True,  # Build one shared transform map from all split rows
                  **kwargs
                  ):
 
@@ -260,6 +261,7 @@ class PertDataModule(L.LightningDataModule):
         self.test_batch_size = test_batch_size
         self.evaluation = evaluation
         self.predict_controls = predict_controls
+        self.share_transform_obs = share_transform_obs
         if self.use_mix_pert:
             # Build merged perturbation column and robust control mask
             merged_pert_col = self.merge_cols(
@@ -379,6 +381,7 @@ class PertDataModule(L.LightningDataModule):
 
 
         '''Get dataset'''
+        transform_obs_df = self.adata.obs.copy() if self.share_transform_obs else None
         self.train_dataset =scTrainDataset(
             pert_adata=train_pert_adata,
             control_adata=train_control_adata,
@@ -398,6 +401,7 @@ class PertDataModule(L.LightningDataModule):
             predict_controls=self.predict_controls,
             cellclass_mask_dict=self.cellclass_mask_dict,
             mask_type=self.mask_type,
+            transform_obs_df=transform_obs_df,
             **kwargs
         )
 
@@ -418,6 +422,7 @@ class PertDataModule(L.LightningDataModule):
             add_keys=self.add_keys,
             cellclass_mask_dict=self.cellclass_mask_dict,
             mask_type=self.mask_type,
+            transform_obs_df=transform_obs_df,
             **kwargs
         )
 
@@ -438,6 +443,7 @@ class PertDataModule(L.LightningDataModule):
             add_keys=self.add_keys,
             cellclass_mask_dict=self.cellclass_mask_dict,
             mask_type=self.mask_type,
+            transform_obs_df=transform_obs_df,
             **kwargs
         )
 
@@ -511,7 +517,10 @@ class PertDataModule(L.LightningDataModule):
         self.adata.obs['cellclass'] =self.merge_cols(self.adata.obs, self.result_avg_keys)
         mask_dict = {}
         for cellclass_key in self.adata.obs['cellclass'].unique():
-            subset_data = self.adata.X[self.adata.obs['cellclass']==cellclass_key]
+            # SciPy sparse matrices do not accept a pandas Series as a boolean
+            # index (pandas 2.3 removed the legacy ``Series.nonzero`` method).
+            cellclass_mask = self.adata.obs['cellclass'].eq(cellclass_key).to_numpy()
+            subset_data = self.adata.X[cellclass_mask]
             # Ensure dense format before summing
             if issparse(subset_data):
                 subset_data = subset_data.toarray()

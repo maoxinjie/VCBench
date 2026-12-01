@@ -7,7 +7,12 @@ import anndata as ad
 import os
 import gc
 from hydra.core.hydra_config import HydraConfig
+from omegaconf import OmegaConf
 from ...analysis.benchmarks.evaluation import Evaluation
+from ...analysis.benchmarks.cell_eval_adapter import (
+    CellEvalSettings,
+    evaluate_with_cell_eval,
+)
 from lightning_utilities.core.apply_func import apply_to_collection
 
 class Batch:
@@ -173,7 +178,11 @@ class PerturbationModel(L.LightningModule, ABC):
             masked_loss = F.mse_loss(pred*mask, target*mask, reduction="none")
             valid = mask.sum(dim=1)
             loss_per_batch = (masked_loss * mask).sum(dim=1)
-            loss = (loss_per_batch / valid).nanmean()
+            valid_rows = valid > 0
+            if bool(valid_rows.any()):
+                loss = (loss_per_batch[valid_rows] / valid[valid_rows]).mean()
+            else:
+                loss = loss_per_batch.sum() * 0.0
         else:
             loss = F.mse_loss(pred, target, reduction="mean")
         return loss
@@ -315,6 +324,29 @@ class PerturbationModel(L.LightningModule, ABC):
         predicted_adata = ad.concat([predicted_adata, control_adata])
         predicted_adata.obs_names_make_unique()
         reference_adata = ad.concat([pert_adata, control_adata])
+
+        # Keep a lightweight audit trail for split/evaluation debugging without
+        # changing the evaluation population or writing another large h5ad.
+        if os.environ.get("VCBENCH_DEBUG_TEST_SHAPES") == "1":
+            pert_col = "_merged_pert_col_" if self.use_mix_pert else self.pert_key
+            if pert_col in predicted_adata.obs and pert_col in reference_adata.obs:
+                pred_set = set(predicted_adata.obs[pert_col].astype(str))
+                ref_set = set(reference_adata.obs[pert_col].astype(str))
+                print(
+                    "[VCBENCH_TEST_SHAPE_AUDIT] "
+                    f"pred_rows={predicted_adata.n_obs} ref_rows={reference_adata.n_obs} "
+                    f"pred_perturbations={len(pred_set)} ref_perturbations={len(ref_set)} "
+                    f"missing_in_prediction={len(ref_set - pred_set)} "
+                    f"extra_in_prediction={len(pred_set - ref_set)}",
+                    flush=True,
+                )
+                missing = sorted(ref_set - pred_set)
+                if missing:
+                    print(
+                        "[VCBENCH_TEST_SHAPE_AUDIT] missing_examples="
+                        + repr(missing[:20]),
+                        flush=True,
+                    )
 
         return predicted_adata, reference_adata, gene_names
 
@@ -805,6 +837,169 @@ class PerturbationModel(L.LightningModule, ABC):
         except Exception:
             pass  # Silently skip wandb logging errors
 
+    def _evaluation_backend(self) -> str:
+        backend = str(self.evaluation_config.get("backend", "cell_eval")).lower()
+        if backend not in {"cell_eval", "legacy"}:
+            raise ValueError(
+                f"Unknown evaluation backend {backend!r}; choose 'cell_eval' or 'legacy'."
+            )
+        return backend
+
+    def _cell_eval_settings(self) -> CellEvalSettings:
+        raw = self.evaluation_config.get("cell_eval", {})
+        if OmegaConf.is_config(raw):
+            raw = OmegaConf.to_container(raw, resolve=True)
+        return CellEvalSettings.from_mapping(raw)
+
+    def _cell_eval_context_cols(self, predicted_adata, reference_adata):
+        return [
+            key
+            for key in self.cov_keys
+            if key not in self.result_avg_keys
+            and key in predicted_adata.obs
+            and key in reference_adata.obs
+        ]
+
+    @staticmethod
+    def _scalar_metric_dict(summary_metrics, model_name):
+        return {
+            str(metric): float(value)
+            for metric, value in summary_metrics[model_name].items()
+        }
+
+    def _save_cell_eval_prediction(self, predicted_adata, output_dir):
+        summary_dir = os.path.join(output_dir, "summary")
+        os.makedirs(summary_dir, exist_ok=True)
+        ckpt_type = getattr(self, "current_test_ckpt_type", None)
+        suffix = f"_{ckpt_type}" if ckpt_type and ckpt_type != "unknown" else ""
+        prediction_path = os.path.join(summary_dir, f"predictions{suffix}.h5ad")
+        try:
+            predicted_adata.write(prediction_path)
+        except OSError as error:
+            if error.errno == 122:
+                print("WARNING: Disk quota exceeded, skipping prediction save.")
+            else:
+                print(f"WARNING: Failed to save predictions: {error}")
+        except Exception as error:
+            print(f"WARNING: Failed to save predictions: {error}")
+        return summary_dir, suffix
+
+    def _run_cell_eval_per_cellclass(
+        self,
+        predicted_adata,
+        reference_adata,
+        model_name,
+        output_dir,
+    ):
+        pert_col = "_merged_pert_col_" if self.use_mix_pert else self.pert_key
+        settings = self._cell_eval_settings()
+
+        if "cellclass" not in reference_adata.obs or not getattr(
+            self, "cellclass_mask_dict", None
+        ):
+            cell_eval_dir = os.path.join(
+                str(self.evaluation_config.save_dir), "cell_eval"
+            )
+            run = evaluate_with_cell_eval(
+                predicted_adata,
+                reference_adata,
+                pert_col=pert_col,
+                control_pert=self.control_val,
+                model_name=model_name,
+                output_dir=cell_eval_dir,
+                context_cols=self._cell_eval_context_cols(
+                    predicted_adata, reference_adata
+                ),
+                settings=settings,
+            )
+            summary_dir, suffix = self._save_cell_eval_prediction(
+                predicted_adata, output_dir
+            )
+            canonical_path = os.path.join(
+                summary_dir, f"summary_metrics{suffix}.csv"
+            )
+            run.summary_metrics.to_csv(canonical_path, index_label="metric")
+            return (
+                run.summary_metrics,
+                {"all": self._scalar_metric_dict(run.summary_metrics, model_name)},
+                str(run.output_dir / "results_by_perturbation.csv"),
+            )
+
+        groups = sorted(
+            set(predicted_adata.obs["cellclass"].astype(str))
+            & set(reference_adata.obs["cellclass"].astype(str))
+        )
+        all_metrics = {}
+        all_metric_dicts = {}
+        cellclass_dir = os.path.join(output_dir, "cellclass_evaluation")
+        gene_names = np.asarray(self.gene_names)
+
+        for cellclass in groups:
+            pred_sub = predicted_adata[
+                predicted_adata.obs["cellclass"].astype(str) == cellclass
+            ].copy()
+            ref_sub = reference_adata[
+                reference_adata.obs["cellclass"].astype(str) == cellclass
+            ].copy()
+            if pred_sub.n_obs == 0 or ref_sub.n_obs == 0:
+                continue
+
+            feature_mask = self.cellclass_mask_dict.get(cellclass)
+            if feature_mask is None:
+                eval_features = gene_names
+            else:
+                feature_mask = np.asarray(feature_mask).reshape(-1)
+                eval_features = gene_names[feature_mask]
+
+            safe_cellclass = str(cellclass).replace("/", "_")
+            result_dir = os.path.join(
+                cellclass_dir, safe_cellclass, "cell_eval"
+            )
+            run = evaluate_with_cell_eval(
+                pred_sub,
+                ref_sub,
+                pert_col=pert_col,
+                control_pert=self.control_val,
+                model_name=model_name,
+                output_dir=result_dir,
+                features=eval_features,
+                context_cols=self._cell_eval_context_cols(pred_sub, ref_sub),
+                settings=settings,
+            )
+            all_metrics[cellclass] = run.summary_metrics
+            all_metric_dicts[cellclass] = self._scalar_metric_dict(
+                run.summary_metrics, model_name
+            )
+
+            prediction_path = os.path.join(
+                cellclass_dir, safe_cellclass, "predictions.h5ad"
+            )
+            try:
+                pred_sub.write(prediction_path)
+            except Exception as error:
+                print(
+                    f"WARNING: Failed to save predictions for {cellclass}: {error}"
+                )
+            print(
+                f"[{cellclass}] cell-eval genes={len(eval_features)}, "
+                f"saved to {result_dir}"
+            )
+
+        if not all_metrics:
+            raise ValueError("cell-eval produced no cell-class evaluation results")
+
+        summary_dir = os.path.join(output_dir, "summary")
+        os.makedirs(summary_dir, exist_ok=True)
+        by_cellclass_path = os.path.join(summary_dir, "summary_by_cellclass.csv")
+        pd.concat(
+            [frame.assign(cellclass=cellclass) for cellclass, frame in all_metrics.items()]
+        ).to_csv(by_cellclass_path, index_label="metric")
+        average = pd.concat(all_metrics.values()).groupby(level=0).mean()
+        average.to_csv(
+            os.path.join(summary_dir, "summary_avg.csv"), index_label="metric"
+        )
+        return average, all_metric_dicts, by_cellclass_path
+
     def _run_evaluation_per_cellclass(self, predicted_adata, reference_adata, model_name, output_dir):
         """
         Run evaluation separately for each cellclass (using obs['cellclass'] and cellclass_mask_dict).
@@ -850,6 +1045,14 @@ class PerturbationModel(L.LightningModule, ABC):
             ├── summary.csv                      # Evaluation metric summary (copy)
             └── ... (Other files generated by Evaluation.save())
         """
+        if self._evaluation_backend() == "cell_eval":
+            return self._run_cell_eval_per_cellclass(
+                predicted_adata,
+                reference_adata,
+                model_name,
+                output_dir,
+            )
+
         # ========== Step 1: Check if cellclass-based evaluation is needed ==========
         # If there's no 'cellclass' column in reference_adata.obs or no cellclass_mask_dict configured,
         # use full evaluation mode and evaluate all data uniformly

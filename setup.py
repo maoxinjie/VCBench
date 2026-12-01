@@ -1,4 +1,4 @@
-from setuptools import find_packages, setup
+from setuptools import find_namespace_packages, setup
 
 
 setup(
@@ -6,7 +6,7 @@ setup(
     version="0.1.0",
     description="VCBench: single-cell perturbation modeling and benchmarking framework",
     package_dir={"": "src"},
-    packages=find_packages(where="src"),
+    packages=find_namespace_packages(where="src"),
     install_requires=[
         "torch==2.8.0",
         "lightning==2.5.5",
@@ -15,8 +15,8 @@ setup(
         "omegaconf==2.3.0",
         "anndata==0.12.2",
         "scanpy==1.11.4",
-        "numpy==1.26.4",
-        "scipy==1.12.0",
+        "numpy>=1.26.4,<2.3",
+        "scipy==1.15.3",
         "pandas==2.3.3",
         "scikit-learn==1.7.2",
         "matplotlib==3.10.6",
@@ -32,10 +32,21 @@ setup(
         "h5py==3.14.0",
         "pyarrow==21.0.0",
         "zarr==3.1.3",
+        "igraph==1.0.0",
+        "pdex==0.1.28",
+        "polars==1.43.2",
+        "PyYAML==6.0.3",
     ],
     include_package_data=True,
     package_data={
-        "VCBench": ["configs/**/*.yaml", "configs/**/*.yml"],
+        "VCBench": [
+            "configs/**/*.yaml",
+            "configs/**/*.yml",
+            "_vendor/cell_eval/LICENSE",
+            "_vendor/cell_eval/UPSTREAM.json",
+            "_vendor/cell_eval/UPSTREAM.md",
+            "_vendor/cell_eval/py.typed",
+        ],
     },
-    python_requires=">=3.10",
+    python_requires=">=3.10,<3.14",
 )

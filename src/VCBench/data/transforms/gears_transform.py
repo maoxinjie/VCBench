@@ -3,7 +3,8 @@ from .base  import TransformBase
 class GearsTransform(TransformBase):
     def __init__(self,
                  obs_df,
-                 pert_key):
+                 pert_key,
+                 **kwargs):
         super().__init__(obs_df)
         self.pert_key = pert_key
 

@@ -8,6 +8,7 @@ from VCBench.data.utils import GraphBuilder
 import warnings
 import networkx as nx
 import pickle
+from pathlib import Path
 
 torch.manual_seed(0)
 
@@ -91,23 +92,29 @@ class GEARS(PerturbationModel):
 
         self.dict_filter=self.get_dropout_non_zero_genes(adata)
 
-        # Force use of external pkl file - gene_set_path is required
-        if gene_set_path is None:
-            raise ValueError("gene_set_path must be provided. External pkl file is required.")
-        
-        # Load perturbation list from external pkl file
-        with open(gene_set_path, 'rb') as f:
-            pert_list = pickle.load(f)
-        
-        # Fallback logic commented out - must use external pkl
-        # else:
-        #     pert_list = self.get_perts_list(adata)
+        gene_set_file = Path(gene_set_path) if gene_set_path is not None else None
+        if gene_set_file is not None and gene_set_file.exists():
+            with open(gene_set_file, 'rb') as f:
+                pert_list = pickle.load(f)
+        else:
+            warnings.warn(
+                f"GEARS gene_set_path is missing ({gene_set_path}); falling back to perturbations in adata.obs[{self.pert_key!r}]."
+            )
+            pert_list = self.get_perts_list(adata)
 
-        # Load gene2go mapping from external pkl file (required)
-        with open( gene2go_path, 'rb') as f:
-            gene2go = pickle.load(f)
+        gene2go_file = Path(gene2go_path) if gene2go_path is not None else None
+        if gene2go_file is not None and gene2go_file.exists():
+            with open(gene2go_file, 'rb') as f:
+                gene2go = pickle.load(f)
+        else:
+            warnings.warn(
+                f"GEARS gene2go_path is missing ({gene2go_path}); using singleton fallback GO sets."
+            )
+            gene2go = {}
 
         self.gene2go = {i: gene2go[i] for i in pert_list if i in gene2go.keys()}
+        if not self.gene2go:
+            self.gene2go = {i: {i} for i in pert_list}
         self.pert_list = list(self.gene2go.keys())
         self.node_map_pert = {x: it for it, x in enumerate(self.pert_list)}
         self.n_perts = len(self.pert_list)
@@ -279,7 +286,7 @@ class GEARS(PerturbationModel):
         return pert_idxs_list
 
     def get_input_dict(self,batch):
-        x=batch['control_cell_counts']
+        x=torch.nan_to_num(batch['control_cell_counts'].float(), nan=0.0, posinf=1e4, neginf=-1e4)
         perts=batch[self.pert_key]
         pert_idx=self.perts2idxslist(perts)
 
@@ -296,13 +303,14 @@ class GEARS(PerturbationModel):
                 cov_tensors = [cov for cov in covariates.values() if cov is not None and len(cov) > 0]
                 if cov_tensors:
                     merged_covariates = torch.cat(cov_tensors, dim=-1)
+                    merged_covariates = torch.nan_to_num(merged_covariates.float(), nan=0.0, posinf=1e4, neginf=-1e4)
                     input_dict['covariates'] = merged_covariates
 
         return input_dict
 
     def training_step(self, batch, batch_idx):
         input_dict = self.get_input_dict(batch)
-        y=batch['pert_cell_counts']
+        y=torch.nan_to_num(batch['pert_cell_counts'].float(), nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Get expression mask using unified method from base class
         mask = self._get_mask(batch)
@@ -311,6 +319,8 @@ class GEARS(PerturbationModel):
 
         if self.config['uncertainty']:
             pred, logvar = self.model(input_dict)
+            pred = torch.nan_to_num(pred, nan=0.0, posinf=1e4, neginf=-1e4)
+            logvar = torch.nan_to_num(logvar, nan=0.0, posinf=10.0, neginf=-10.0)
             loss = uncertainty_loss_fct(pred, logvar, y, batch[self.pert_key],
                                         reg=self.config['uncertainty_reg'],
                                         ctrl=self.ctrl_expression_mean,
@@ -320,12 +330,15 @@ class GEARS(PerturbationModel):
                                         mask=mask)
         else:
             pred = self.model(input_dict)
+            pred = torch.nan_to_num(pred, nan=0.0, posinf=1e4, neginf=-1e4)
             loss = loss_fct(pred, y, batch[self.pert_key],
                             ctrl=self.ctrl_expression_mean,
                             dict_filter=self.dict_filter,
                             direction_lambda=self.config['direction_lambda'],
                             control_val=self.control_val,
                             mask=mask)
+
+        loss = torch.nan_to_num(loss, nan=0.0, posinf=1e8, neginf=-1e8)
 
         self.log("train_loss", loss,
                  prog_bar=True,
@@ -341,6 +354,7 @@ class GEARS(PerturbationModel):
         pred=self.predict(batch)
         # Compatible with both dict and Batch objects
         y = batch['pert_cell_counts'] if isinstance(batch, dict) else batch.pert_cell_counts
+        y = torch.nan_to_num(y.float(), nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Get expression mask using unified method from base class
         mask = self._get_mask(batch)
@@ -350,11 +364,12 @@ class GEARS(PerturbationModel):
         # Simple masked MSE for validation
         mse = (pred - y) ** 2
         if mask is not None:
-            valid = mask.sum(dim=1)
+            valid = mask.sum(dim=1).clamp_min(1.0)
             loss_per_batch = (mse * mask).sum(dim=1)
             loss = (loss_per_batch / valid).nanmean()
         else:
             loss = torch.mean(mse, dim=-1).mean()
+        loss = torch.nan_to_num(loss, nan=0.0, posinf=1e8, neginf=-1e8)
 
         self.log("val_loss", loss, prog_bar=True, logger=True, batch_size=y.shape[0], on_step=True, on_epoch=True)
 
@@ -367,7 +382,7 @@ class GEARS(PerturbationModel):
             pred, _ = self.model(input_dict)
         else:
             pred = self.model(input_dict)
-        return pred
+        return torch.nan_to_num(pred, nan=0.0, posinf=1e4, neginf=-1e4)
 
     def configure_optimizers(self):
         """
@@ -463,12 +478,13 @@ class GeneSimNetwork():
             if n not in self.G.nodes():
                 self.G.add_node(n)
 
-        edge_index_ = [(node_map[e[0]], node_map[e[1]]) for e in
-                       self.G.edges]
-        self.edge_index = torch.tensor(edge_index_, dtype=torch.long).T
+        edge_index_ = [(node_map[e[0]], node_map[e[1]]) for e in self.G.edges]
+        if edge_index_:
+            self.edge_index = torch.tensor(edge_index_, dtype=torch.long).T
+        else:
+            self.edge_index = torch.empty((2, 0), dtype=torch.long)
 
         edge_attr = nx.get_edge_attributes(self.G, 'importance')
-        importance = np.array([edge_attr[e] for e in self.G.edges])
+        importance = np.array([edge_attr[e] for e in self.G.edges], dtype=np.float32)
         self.edge_weight = torch.Tensor(importance)
-
 

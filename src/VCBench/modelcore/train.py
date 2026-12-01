@@ -22,6 +22,11 @@ log = logging.getLogger(__name__)
 _PARSER_ARGS = None
 
 
+def _usable_checkpoint(path: str | None) -> bool:
+    """Return whether a checkpoint path is present and non-empty."""
+    return bool(path) and os.path.isfile(path) and os.path.getsize(path) > 0
+
+
 def _str2bool(v: str | bool | None) -> bool | None:
     if v is None or isinstance(v, bool):
         return v
@@ -398,7 +403,8 @@ def train(runtime_context: dict):
     if cfg.get("train"):
         # Automatically detect and resume checkpoint (if available and ckpt_path not manually specified)
         ckpt_path = cfg.get("ckpt_path")
-        if ckpt_path is None:
+        auto_resume = bool(cfg.get("auto_resume", True))
+        if ckpt_path is None and auto_resume:
             # Try to automatically find the latest checkpoint
             output_dir = cfg.get("paths", {}).get("output_dir", None)
             if output_dir:
@@ -410,6 +416,8 @@ def train(runtime_context: dict):
                     log.info("No checkpoint found. Starting fresh training.")
             else:
                 log.info("output_dir not found in config. Starting fresh training.")
+        elif ckpt_path is None:
+            log.info("Automatic checkpoint discovery is disabled. Starting fresh training.")
         else:
             log.info(f"Using manually specified checkpoint: {ckpt_path}")
         
@@ -441,13 +449,13 @@ def train(runtime_context: dict):
                     if isinstance(callback, L.pytorch.callbacks.ModelCheckpoint):
                         # Check if this is the checkpoint we want
                         if test_ckpt_type == "loss" and "loss" in str(callback.monitor).lower():
-                            if callback.best_model_path and callback.best_model_path != "":
+                            if _usable_checkpoint(callback.best_model_path):
                                 ckpt_path = callback.best_model_path
                                 selected_ckpt_type = "loss"
                                 log.info(f"Using checkpoint from {test_ckpt_type} callback: {ckpt_path}")
                                 break
                         elif test_ckpt_type == "pcc" and "pcc" in str(callback.monitor).lower():
-                            if callback.best_model_path and callback.best_model_path != "":
+                            if _usable_checkpoint(callback.best_model_path):
                                 ckpt_path = callback.best_model_path
                                 selected_ckpt_type = "pcc"
                                 log.info(f"Using checkpoint from {test_ckpt_type} callback: {ckpt_path}")
@@ -457,7 +465,7 @@ def train(runtime_context: dict):
                 if ckpt_path is None:
                     for callback in callbacks:
                         if isinstance(callback, L.pytorch.callbacks.ModelCheckpoint):
-                            if callback.best_model_path and callback.best_model_path != "":
+                            if _usable_checkpoint(callback.best_model_path):
                                 ckpt_path = callback.best_model_path
                                 # Fallback checkpoint type when a specific monitor is not found
                                 if test_ckpt_type in ["loss", "pcc"]:
@@ -466,6 +474,16 @@ def train(runtime_context: dict):
                                     selected_ckpt_type = "unknown"
                                 log.info(f"Fallback: Using checkpoint: {ckpt_path}")
                                 break
+            if ckpt_path is None:
+                output_dir = cfg.get("paths", {}).get("output_dir", None)
+                last_ckpt = os.path.join(output_dir, "checkpoints", "last.ckpt") if output_dir else None
+                if _usable_checkpoint(last_ckpt):
+                    ckpt_path = last_ckpt
+                    selected_ckpt_type = "last"
+                    log.warning(
+                        "Best checkpoint path is unavailable; falling back to the valid last checkpoint: %s",
+                        ckpt_path,
+                    )
         else:
             ckpt_path = cfg.get("ckpt_path")
 

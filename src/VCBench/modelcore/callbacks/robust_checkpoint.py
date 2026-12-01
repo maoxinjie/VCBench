@@ -2,6 +2,8 @@
 Robust ModelCheckpoint callback that handles disk quota errors gracefully.
 """
 import logging
+import os
+import tempfile
 from typing import Any
 import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
@@ -114,3 +116,74 @@ class RobustModelCheckpoint(ModelCheckpoint):
             log.error(f"Unexpected error while saving top-k checkpoint: {e}")
             raise
 
+
+class PreemptionCheckpoint(L.Callback):
+    """Keep one resumable checkpoint without accumulating step snapshots."""
+
+    def __init__(
+        self,
+        dirpath: str,
+        first_save_step: int = 250,
+        every_n_train_steps: int = 2000,
+        filename: str = "preemption-last.ckpt",
+    ) -> None:
+        super().__init__()
+        if first_save_step < 1 or every_n_train_steps < 1:
+            raise ValueError("checkpoint step intervals must be positive")
+        self.dirpath = dirpath
+        self.first_save_step = first_save_step
+        self.every_n_train_steps = every_n_train_steps
+        self.filename = filename
+        self._last_saved_step = 0
+
+    @property
+    def checkpoint_path(self) -> str:
+        return os.path.join(self.dirpath, self.filename)
+
+    def _should_save(self, step: int) -> bool:
+        if step < self.first_save_step:
+            return False
+        if self._last_saved_step == 0:
+            return True
+        return step - self._last_saved_step >= self.every_n_train_steps
+
+    def on_train_batch_end(
+        self,
+        trainer: L.Trainer,
+        pl_module: L.LightningModule,
+        outputs: Any,
+        batch: Any,
+        batch_idx: int,
+    ) -> None:
+        del pl_module, outputs, batch, batch_idx
+        step = int(trainer.global_step)
+        if not trainer.is_global_zero or not self._should_save(step):
+            return
+
+        os.makedirs(self.dirpath, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(
+            prefix=f".{self.filename}.", suffix=".tmp", dir=self.dirpath
+        )
+        os.close(fd)
+        try:
+            trainer.save_checkpoint(temporary, weights_only=False)
+            os.replace(temporary, self.checkpoint_path)
+            self._last_saved_step = step
+            log.info(
+                "Saved preemption checkpoint at global step %s: %s",
+                step,
+                self.checkpoint_path,
+            )
+        except OSError as error:
+            if error.errno == 122:
+                log.warning(
+                    "Disk quota exceeded while saving preemption checkpoint: %s",
+                    error,
+                )
+            else:
+                raise
+        finally:
+            try:
+                os.remove(temporary)
+            except FileNotFoundError:
+                pass

@@ -1,3 +1,18 @@
+backend: cell_eval
+
+cell_eval:
+  profile: full
+  de_method: wilcoxon
+  num_threads: 8
+  batch_size: 100
+  allow_discrete: false
+  clip_negative_predictions: true
+  break_on_error: true
+  skip_metrics: []
+  metric_configs: {}
+  pdex_kwargs: {}
+
+# Used only when backend=legacy. Kept for exact rollback and historical runs.
 evaluation_pipelines:
   - aggregation: average
     metric: rmse

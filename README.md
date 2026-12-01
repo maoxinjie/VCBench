@@ -35,6 +35,8 @@ wandb login
 ```text
 VCBench/
 ├── src/VCBench/
+│   ├── _vendor/cell_eval/       # Built-in cell-eval 0.6.6-compatible source
+│   ├── analysis/benchmarks/     # Evaluation adapters and aggregation
 │   ├── configs/                 # Hydra configs
 │   │   └── model/               # Per-model config files
 │   ├── modelcore/
@@ -45,6 +47,25 @@ VCBench/
 ├── NEW_MODEL_INTEGRATION.md     # Detailed guide for integrating new models
 └── RUN_TUTORIAL.md              # Reproducible experiment running tutorial
 ```
+
+### 2.1 Built-in cell-eval backend
+
+`cell_eval` is the default evaluation backend. Its source is included in this
+repository and imported as `VCBench._vendor.cell_eval`; VCBench does not invoke
+or require a separately installed `cell-eval` package.
+
+The production route is:
+
+```text
+PerturbationModel
+  -> VCBench.analysis.benchmarks.cell_eval_adapter
+  -> VCBench._vendor.cell_eval.MetricsEvaluator
+```
+
+Every run records the resolved evaluator module and source path in its
+manifest. See `docs/CELL_EVAL_INTEGRATION.md` for provenance and packaging
+details. The previous evaluator is available only through the explicit
+override `data.evaluation.backend=legacy`.
 
 ---
 
@@ -332,6 +353,7 @@ python src/VCBench/modelcore/train.py model=<your_model> train=true test=true
 
 - `NEW_MODEL_INTEGRATION.md`: full guide for integrating new models.
 - `RUN_TUTORIAL.md`: data preparation and experiment running guide.
+- `docs/CELL_EVAL_INTEGRATION.md`: built-in evaluation backend and provenance.
 
 ---
 

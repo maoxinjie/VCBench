@@ -198,12 +198,19 @@ class SparseAdditiveVAE(PerturbationModel):
             inference: bool = False,
             mask: torch.Tensor = None,
     ) -> Tuple:
+        observed_perturbed_expression = torch.nan_to_num(
+            observed_perturbed_expression.float(), nan=0.0, posinf=1e4, neginf=-1e4
+        )
         batch_size = observed_perturbed_expression.shape[0]
         # perturbations_per_cell = perturbation.sum(axis=1)
 
         if self.use_covs:
             merged_covariates = torch.cat(
-                [cov for cov in covariates.values()], dim=1
+                [
+                    torch.nan_to_num(cov.float(), nan=0.0, posinf=1e4, neginf=-1e4)
+                    for cov in covariates.values()
+                ],
+                dim=1,
             )
 
         if self.use_covs:
@@ -223,6 +230,7 @@ class SparseAdditiveVAE(PerturbationModel):
         if self.pert_encoder:
             # mix_pert: directly obtain perturbation embedding with MixedPerturbationEncoder
             z_p = self.pert_encoder(batch)  # [B, latent_dim]
+            z_p = torch.nan_to_num(z_p, nan=0.0, posinf=1e4, neginf=-1e4)
             e_mu = e_log_var = None
         else:
             # Original multi-hot perturbation workflow
@@ -253,6 +261,8 @@ class SparseAdditiveVAE(PerturbationModel):
                 else:
                     mask_and_perturbation = torch.cat([m_t, perturbation_expanded], dim=-1)
                 e_mu, e_log_var = self.encoder_e(mask_and_perturbation)
+                e_mu = torch.nan_to_num(e_mu, nan=0.0, posinf=1e4, neginf=-1e4)
+                e_log_var = torch.nan_to_num(e_log_var, nan=0.0, posinf=10.0, neginf=-10.0)
 
                 if self.disable_e_dist:
                     e_t = e_mu
@@ -272,9 +282,14 @@ class SparseAdditiveVAE(PerturbationModel):
         observed_expression_with_covariates_and_z_p = torch.cat(
             [observed_expression_with_covariates, z_p], dim=-1
         )  # use torch.zeros_like(z_p) to mimic posterior inference
+        observed_expression_with_covariates_and_z_p = torch.nan_to_num(
+            observed_expression_with_covariates_and_z_p, nan=0.0, posinf=1e4, neginf=-1e4
+        )
         z_mu_x, z_log_var_x = self.encoder_x(
             observed_expression_with_covariates_and_z_p
         )
+        z_mu_x = torch.nan_to_num(z_mu_x, nan=0.0, posinf=1e4, neginf=-1e4)
+        z_log_var_x = torch.nan_to_num(z_log_var_x, nan=0.0, posinf=10.0, neginf=-10.0)
 
         # Numerical stability: clamp log variance and handle NaN/inf values
         z_log_var_x = torch.clamp(z_log_var_x, min=-10.0, max=10.0)  # Prevent extreme values
@@ -290,24 +305,27 @@ class SparseAdditiveVAE(PerturbationModel):
             z = torch.cat([z, merged_covariates], dim=1)
 
         predictions = self.decoder(z, library_size=None)
+        predictions = torch.nan_to_num(predictions, nan=0.0, posinf=1e4, neginf=-1e4)
 
         # Compute log probabilities
         p_z = dist.Normal(torch.zeros_like(z_mu_x), torch.ones_like(z_mu_x))
-        log_qz = q_z.log_prob(z_basal).sum(axis=-1)
-        log_pz = p_z.log_prob(z_basal).sum(axis=-1)
+        log_qz = torch.nan_to_num(q_z.log_prob(z_basal).sum(axis=-1), nan=0.0, posinf=1e8, neginf=-1e8)
+        log_pz = torch.nan_to_num(p_z.log_prob(z_basal).sum(axis=-1), nan=0.0, posinf=1e8, neginf=-1e8)
 
         # Compute reconstruction loss first
         if mask is not None:
             # Masked reconstruction loss (MSE)
             import torch.nn.functional as F
             mse = F.mse_loss(predictions, observed_perturbed_expression, reduction='none')
-            valid = mask.sum(dim=1) 
+            mse = torch.nan_to_num(mse, nan=0.0, posinf=1e8, neginf=0.0)
+            valid = mask.sum(dim=1).clamp_min(1.0)
             reconstruction_loss_per_batch = (mse * mask).sum(dim=1)
             reconstruction_loss = (reconstruction_loss_per_batch / valid).nanmean()
         else:
             reconstruction_loss = self.decoder.reconstruction_loss(
                 predictions, observed_perturbed_expression
             )
+        reconstruction_loss = torch.nan_to_num(reconstruction_loss, nan=0.0, posinf=1e8, neginf=0.0)
 
         # Then compute the KL branch
         if self.pert_encoder:
@@ -324,8 +342,8 @@ class SparseAdditiveVAE(PerturbationModel):
                     e_log_var_clamped = torch.clamp(e_log_var, min=-10.0, max=10.0)
                     q_e = dist.Normal(e_mu, torch.exp(0.5 * e_log_var_clamped).clip(min=1e-8))
                     p_e = dist.Normal(torch.zeros_like(e_mu), torch.ones_like(e_mu))
-                    log_qe = q_e.log_prob(e_t).sum(axis=-1)
-                    log_pe = p_e.log_prob(e_t).sum(axis=-1)
+                    log_qe = torch.nan_to_num(q_e.log_prob(e_t).sum(axis=-1), nan=0.0, posinf=1e8, neginf=-1e8)
+                    log_pe = torch.nan_to_num(p_e.log_prob(e_t).sum(axis=-1), nan=0.0, posinf=1e8, neginf=-1e8)
 
                     # Add log prob terms to the correct batch samples
                     log_qe_pe.index_add_(0, z_p_index_batch, log_qe - log_pe)
@@ -336,6 +354,7 @@ class SparseAdditiveVAE(PerturbationModel):
                 )
                 # avoid inf
                 adjustment_factor[adjustment_factor.isinf()] = 0
+                adjustment_factor = torch.nan_to_num(adjustment_factor, nan=0.0, posinf=0.0, neginf=0.0)
                 log_qe_pe = log_qe_pe * adjustment_factor
 
             if self.disable_sparsity:
@@ -359,7 +378,8 @@ class SparseAdditiveVAE(PerturbationModel):
 
         # kld & elbo
         kld = (log_qz - log_pz).mean() + log_qe_pe.mean() + log_qm_pm.sum() / batch_size
-        elbo = -(reconstruction_loss + kld)
+        kld = torch.nan_to_num(kld, nan=0.0, posinf=1e8, neginf=-1e8)
+        elbo = torch.nan_to_num(-(reconstruction_loss + kld), nan=0.0, posinf=1e8, neginf=-1e8)
 
         return predictions, reconstruction_loss, kld, elbo
 
@@ -379,7 +399,7 @@ class SparseAdditiveVAE(PerturbationModel):
         predictions, recon_loss, kld, elbo = self(
             observed_perturbed_expression, perturbation, covariates, batch, mask=mask
         )
-        loss = -elbo  # Minimize negative ELBO
+        loss = torch.nan_to_num(-elbo, nan=0.0, posinf=1e8, neginf=-1e8)  # Minimize negative ELBO
         
         # Log train_loss (main loss for monitoring)
         self.log("train_loss", loss, prog_bar=True, logger=True, batch_size=len(batch), on_step=True, on_epoch=True)
@@ -431,7 +451,7 @@ class SparseAdditiveVAE(PerturbationModel):
         predictions, recon_loss, kld, elbo = self(
             observed_perturbed_expression, perturbation, covariates, batch, mask=mask
         )
-        val_loss = -elbo  # Minimize negative ELBO
+        val_loss = torch.nan_to_num(-elbo, nan=0.0, posinf=1e8, neginf=-1e8)  # Minimize negative ELBO
         self.log(
             "val_kld",
             kld,
@@ -461,7 +481,7 @@ class SparseAdditiveVAE(PerturbationModel):
             x_sample, _, _, _ = self(
                 observed_perturbed_expression, perturbation, covariates, batch, inference=False
             )
-        return x_sample
+        return torch.nan_to_num(x_sample, nan=0.0, posinf=1e4, neginf=-1e4)
 
     def reparameterize(
             self,

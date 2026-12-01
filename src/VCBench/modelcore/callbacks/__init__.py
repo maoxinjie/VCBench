@@ -1,7 +1,6 @@
 """
 Custom callbacks for PyTorch Lightning training.
 """
-from .robust_checkpoint import RobustModelCheckpoint
+from .robust_checkpoint import PreemptionCheckpoint, RobustModelCheckpoint
 
-__all__ = ["RobustModelCheckpoint"]
-
+__all__ = ["PreemptionCheckpoint", "RobustModelCheckpoint"]

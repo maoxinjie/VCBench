@@ -42,6 +42,7 @@ class scTrainDataset(Dataset):
             predict_controls: bool = False,
             cellclass_mask_dict: Dict[str, np.ndarray] | None = None,
             mask_type: str|None=None,
+            transform_obs_df: pd.DataFrame | None = None,
             **kwargs
     ):
         super().__init__()
@@ -200,7 +201,7 @@ class scTrainDataset(Dataset):
         # 4. Transform initialization
         # -----------------------------------
         self.transform = transform(
-            obs_df=pert_obs.copy()
+            obs_df=(transform_obs_df if transform_obs_df is not None else pert_obs).copy()
         )
 
         # Record total length

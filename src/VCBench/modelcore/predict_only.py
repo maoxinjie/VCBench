@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Iterable
 
@@ -159,8 +160,11 @@ def collect_training_controls(datamodule, gene_names: Iterable[str]) -> ad.AnnDa
     return datamodule.adata[control_mask, gene_names].copy()
 
 
-def instantiate_training_datamodule(cfg: DictConfig):
+def instantiate_training_datamodule(cfg: DictConfig, share_transform_obs: bool | None = None):
     data_cfg = OmegaConf.create(OmegaConf.to_container(cfg.data, resolve=True))
+    OmegaConf.set_struct(data_cfg, False)
+    if share_transform_obs is not None:
+        OmegaConf.update(data_cfg, "share_transform_obs", share_transform_obs, merge=False)
     if "transform" in data_cfg and data_cfg.transform is not None:
         OmegaConf.update(data_cfg, "transform.gene_key", data_cfg.get("gene_key"), merge=False)
         OmegaConf.update(data_cfg, "transform.drug_key", data_cfg.get("drug_key"), merge=False)
@@ -207,6 +211,27 @@ def load_model(cfg: DictConfig, checkpoint_path: Path, datamodule):
     model = model_cls.load_from_checkpoint(str(checkpoint_path), datamodule=datamodule, map_location="cpu")
     model.eval()
     return model
+
+
+def is_checkpoint_shape_mismatch(exc: RuntimeError) -> bool:
+    text = str(exc)
+    return "size mismatch" in text or "shape" in text
+
+
+def load_model_with_compatible_datamodule(cfg: DictConfig, checkpoint_path: Path):
+    datamodule = instantiate_training_datamodule(cfg, share_transform_obs=True)
+    try:
+        return datamodule, load_model(cfg, checkpoint_path, datamodule)
+    except RuntimeError as exc:
+        if not is_checkpoint_shape_mismatch(exc):
+            raise
+        print(
+            "Checkpoint shape mismatch with shared transform maps; "
+            "retrying prediction with legacy per-dataset transform maps.",
+            file=sys.stderr,
+        )
+        legacy_datamodule = instantiate_training_datamodule(cfg, share_transform_obs=False)
+        return legacy_datamodule, load_model(cfg, checkpoint_path, legacy_datamodule)
 
 
 def build_prediction_dataset(
@@ -370,8 +395,7 @@ def main() -> None:
     L.seed_everything(seed, workers=True)
 
     device = choose_device(args.device)
-    datamodule = instantiate_training_datamodule(cfg)
-    model = load_model(cfg, checkpoint_path, datamodule)
+    datamodule, model = load_model_with_compatible_datamodule(cfg, checkpoint_path)
 
     dataset, gene_names = build_prediction_dataset(
         cfg,
